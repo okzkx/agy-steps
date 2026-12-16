@@ -158,6 +158,7 @@ async function testSessionStoreAndAutoDiscovery() {
     );
     assert.ok(prompt.includes('- 13.12.1：拆分双面不透明通道'));
     assert.ok(prompt.includes('type(13.12.K): 摘要'));
+    assert.ok(prompt.includes('不再单独新建 `13.12.K-*.md` 施工结果文档'));
     assert.ok(prompt.includes('未通过 `/merge-chain` 合入主干前'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
@@ -179,6 +180,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.ok(
       closeout.startsWith('/merge-chain --source goal/13.12 --target main --message "feat(13.12): 双面几何阴影与法线修复"\n'),
     );
+    assert.ok(closeout.includes('无需补写 `13.12.K-*.md` 施工结果文档'));
     assert.ok(closeout.includes('status: completed'));
     assert.ok(closeout.includes('git branch -d goal/13.12'));
 
@@ -449,7 +451,13 @@ async function testGitTraceability() {
     await git(['switch', '-c', 'goal/13.11']);
     await fs.writeFile(path.join(repoDir, 'a.txt'), '13.11.1\n', 'utf8');
     await git(['add', 'a.txt']);
-    await git(['commit', '-m', 'feat(13.11.1): 完成 13.11 第一小步']);
+    await git([
+      'commit',
+      '-m',
+      'feat(13.11.1): 完成 13.11 第一小步',
+      '-m',
+      '- 改动落点：a.txt\n- 验收：单测全绿',
+    ]);
     const { stdout: sha111 } = await git(['rev-parse', '--short', 'HEAD']);
     await fs.writeFile(path.join(repoDir, 'b.txt'), '13.11.2\n', 'utf8');
     await git(['add', 'b.txt']);
@@ -472,7 +480,13 @@ async function testGitTraceability() {
     await git(['switch', '-c', 'goal/13.12']);
     await fs.writeFile(path.join(repoDir, 'c.txt'), '13.12.1\n', 'utf8');
     await git(['add', 'c.txt']);
-    await git(['commit', '-m', 'feat(13.12.1): 完成 13.12 第一小步']);
+    await git([
+      'commit',
+      '-m',
+      'feat(13.12.1): 完成 13.12 第一小步',
+      '-m',
+      '- 改动落点：c.txt\n- 验收：实跑通过',
+    ]);
 
     const gitCtx = await tracker.resolveWorkspaceGitContext(repoDir, fakeWs);
     assert.equal(gitCtx.isGitRepo, true);
@@ -515,22 +529,38 @@ async function testGitTraceability() {
       ],
     });
     assert.equal(enriched.segments[0].git.mergeCommit.commits.length, 2);
+    assert.ok(
+      enriched.segments[0].git.mergeCommit.commits[0].body.includes('改动落点：a.txt'),
+      'merge-chain commit list must hydrate full commit body',
+    );
     assert.equal(enriched.segments[0].git.awaitingMerge, false);
     assert.equal(enriched.segments[0].tasks[0].commits.length, 1);
+    assert.ok(
+      enriched.segments[0].tasks[0].commits[0].body.includes('单测全绿'),
+      'N.M.K task commit must hydrate full commit body',
+    );
     assert.equal(enriched.segments[0].tasks[1].commits.length, 1);
     assert.equal(enriched.segments[1].status, 'completed', 'Markdown status must remain authoritative');
     assert.equal(enriched.segments[1].git.awaitingMerge, true, 'Unmerged non-main branch must be flagged as read-only reference');
     assert.equal(enriched.segments[1].git.branchCommits.length, 1);
+    assert.ok(
+      enriched.segments[1].git.branchCommits[0].body.includes('实跑通过'),
+      'Branch commit list must hydrate full commit body',
+    );
     assert.equal(enriched.segments[1].tasks[0].commits.length, 1);
     assert.equal(enriched.segments[1].tasks[0].commits[0].onBranch, 'goal/13.12');
     assert.equal(enriched.segments[1].tasks[1].commits.length, 0);
 
-    // 4. Real bevy workspace traceability check (13.10 merge-chain + 4 tasks)
+    // 4. Real bevy workspace traceability check (13.10 merge-chain + 4 tasks + commit body)
     const bevyStep13 = await loadStepDetail(BEVY_ROOT, 13);
     const bevyStep13Git = await tracker.enrichStepDetailWithGit(BEVY_ROOT, bevyStep13);
     const seg1310 = bevyStep13Git.segments.find((s) => s.id === '13.10');
     assert.ok(seg1310?.git?.mergeCommit?.shortSha, 'bevy 13.10 should trace its merge-chain commit');
     assert.equal(seg1310.git.matchedTaskCount, 4, 'bevy 13.10 should trace all 4 N.M.K commits');
+    assert.ok(
+      seg1310.tasks[0]?.commits?.[0]?.body?.includes('B1'),
+      'bevy 13.10.1 commit should hydrate its real multi-line body',
+    );
 
     console.log('[git] OK — branch, merge-chain, 1:1 N.M.K commits, and non-Git graceful degradation verified');
   } finally {

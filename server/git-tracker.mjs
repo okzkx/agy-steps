@@ -484,6 +484,7 @@ export class GitTracker {
         recentCommits,
         mergeCommits,
         branchDetailsCache: new Map(),
+        commitBodyCache: new Map(),
       };
 
       this.cache.set(cacheKey, { refsSignature, snapshot });
@@ -505,6 +506,7 @@ export class GitTracker {
         recentCommits: [],
         mergeCommits: [],
         branchDetailsCache: new Map(),
+        commitBodyCache: new Map(),
       };
     }
   }
@@ -560,6 +562,66 @@ export class GitTracker {
     const res = { aheadCount, behindCount, commits };
     cache?.set(branchName, res);
     return res;
+  }
+
+  async _hydrateCommitBodies(snapshot, shas) {
+    if (!snapshot?.isGitRepo || !Array.isArray(shas) || shas.length === 0) return;
+    if (!snapshot.commitBodyCache) snapshot.commitBodyCache = new Map();
+    const cache = snapshot.commitBodyCache;
+
+    const toFetch = [];
+    const seen = new Set();
+    for (const raw of shas) {
+      const s = String(raw || '').trim();
+      if (!s || !/^[0-9a-f]{6,40}$/i.test(s)) continue;
+      const key = s.toLowerCase();
+      if (seen.has(key) || cache.has(key)) continue;
+      seen.add(key);
+      toFetch.push(s);
+    }
+    if (toFetch.length === 0) return;
+
+    const CHUNK = 80;
+    for (let i = 0; i < toFetch.length; i += CHUNK) {
+      const batch = toFetch.slice(i, i + CHUNK);
+      const out = await runGit(snapshot.repoRoot, [
+        'log',
+        '--no-walk=unsorted',
+        '--ignore-missing',
+        '--format=%H%x1f%h%x1f%ct%x1f%s%x1f%b%x1e',
+        ...batch,
+      ]).catch(() => '');
+
+      for (const rec of out.split('\x1e')) {
+        const trimmed = rec.trim();
+        if (!trimmed) continue;
+        const [sha, shortSha, unixStr, subject, ...bodyParts] = trimmed.split('\x1f');
+        if (!sha) continue;
+        const tsSec = parseInt(unixStr || '0', 10);
+        const entry = {
+          sha: sha.trim(),
+          shortSha: (shortSha || sha.slice(0, 7)).trim(),
+          timestamp: Number.isFinite(tsSec) && tsSec > 0 ? tsSec * 1000 : 0,
+          subject: (subject || '').trim(),
+          body: bodyParts.join('\x1f').trim(),
+        };
+        const fullKey = entry.sha.toLowerCase();
+        const shortKey = entry.shortSha.toLowerCase();
+        cache.set(fullKey, entry);
+        cache.set(shortKey, entry);
+        for (const req of batch) {
+          const rk = req.toLowerCase();
+          if (fullKey.startsWith(rk)) cache.set(rk, entry);
+        }
+      }
+      // Mark any unresolved SHA as empty so we don't keep retrying it
+      for (const req of batch) {
+        const rk = req.toLowerCase();
+        if (!cache.has(rk)) {
+          cache.set(rk, { sha: req, shortSha: req.slice(0, 7), timestamp: 0, subject: '', body: '' });
+        }
+      }
+    }
   }
 
   _matchSegmentBranches(snapshot, validSegmentIds) {
@@ -867,24 +929,70 @@ export class GitTracker {
       matchedMergeCommits,
     );
 
+    // Collect all commit SHAs referenced by this step so we can batch-hydrate full commit message bodies
+    const shasToHydrate = [];
+    for (const seg of stepDetail.segments) {
+      const ahead = aheadDetailsBySegment.get(seg.id);
+      if (ahead?.commits) {
+        for (const c of ahead.commits) shasToHydrate.push(c.sha);
+      }
+      const mc = matchedMergeCommits.get(seg.id)?.mergeCommit;
+      if (mc?.commits) {
+        for (const c of mc.commits) shasToHydrate.push(c.shortSha);
+      }
+      for (const t of seg.tasks || []) {
+        const taskCommits = commitsByTask.get(t.id) || [];
+        for (const c of taskCommits) shasToHydrate.push(c.sha || c.shortSha);
+      }
+    }
+    await this._hydrateCommitBodies(snapshot, shasToHydrate);
+
+    const lookupBodyInfo = (shaOrShort) => {
+      const k = String(shaOrShort || '').trim().toLowerCase();
+      return k ? snapshot.commitBodyCache?.get(k) || null : null;
+    };
+
     const enrichedSegments = stepDetail.segments.map((seg) => {
       const brMatch = matchedBranches.get(seg.id) || null;
-      const mcMatch = matchedMergeCommits.get(seg.id)?.mergeCommit || null;
+      const rawMc = matchedMergeCommits.get(seg.id)?.mergeCommit || null;
+      const mcMatch = rawMc
+        ? {
+            ...rawMc,
+            commits: (rawMc.commits || []).map((c) => {
+              const info = lookupBodyInfo(c.shortSha);
+              return {
+                ...c,
+                timestamp: info?.timestamp || rawMc.timestamp || 0,
+                body: info?.body || '',
+              };
+            }),
+          }
+        : null;
       const ahead = aheadDetailsBySegment.get(seg.id) || null;
       const awaitingMerge = isActiveUnmergedBranch(brMatch, ahead, mcMatch, snapshot.baseBranch);
       const merged = !awaitingMerge && Boolean(mcMatch || (brMatch?.merged && (ahead?.aheadCount || 0) === 0));
       const rawBranchCommits = ahead?.commits || [];
-      const branchCommits = rawBranchCommits.map((c) => ({
-        sha: c.sha,
-        shortSha: c.shortSha,
-        subject: c.subject,
-        timestamp: c.timestamp,
-        taskIds: extractTaskIdsFromCommitSubject(c.subject, segIds),
-      }));
+      const branchCommits = rawBranchCommits.map((c) => {
+        const info = lookupBodyInfo(c.sha);
+        return {
+          sha: c.sha,
+          shortSha: c.shortSha,
+          subject: c.subject,
+          body: info?.body || '',
+          timestamp: c.timestamp,
+          taskIds: extractTaskIdsFromCommitSubject(c.subject, segIds),
+        };
+      });
 
       let matchedTaskCount = 0;
       const enrichedTasks = (seg.tasks || []).map((t) => {
-        const taskCommits = commitsByTask.get(t.id) || [];
+        const taskCommits = (commitsByTask.get(t.id) || []).map((c) => {
+          const info = lookupBodyInfo(c.sha || c.shortSha);
+          return {
+            ...c,
+            body: info?.body || '',
+          };
+        });
         if (taskCommits.length > 0) matchedTaskCount += 1;
         return {
           ...t,
