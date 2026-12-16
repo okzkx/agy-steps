@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -25,7 +26,9 @@ import {
   buildSegmentSessionTitle,
   extractSegmentIdFromTags,
   extractSegmentIdFromText,
+  isRawPromptLikeText,
   resolveWorkspaceSessions,
+  sanitizeSingleLineTitle,
 } from './session-store.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -385,8 +388,12 @@ async function testSessionStoreAndAutoDiscovery() {
     // 4. Hook script tracking verification (PreInvocation -> Stop)
     const runHook = (payloadObj) =>
       new Promise((resolve, reject) => {
+        const cleanEnv = { ...process.env, PLUGIN_DATA: tmpDir };
+        delete cleanEnv.ANTIGRAVITY_LS_ADDRESS;
+        delete cleanEnv.ANTIGRAVITY_CSRF_TOKEN;
+        delete cleanEnv.ANTIGRAVITY_PROJECT_ID;
         const child = spawn(process.execPath, [path.join(PLUGIN_ROOT, 'hooks', 'track-workspace.mjs')], {
-          env: { ...process.env, PLUGIN_DATA: tmpDir },
+          env: cleanEnv,
           stdio: ['pipe', 'pipe', 'pipe'],
         });
         let out = '';
@@ -423,7 +430,299 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.equal(convMapJson.byConversation['hook-conv-1']?.detectedSegmentId, '13.12');
     assert.equal(convMapJson.byConversation['hook-conv-1']?.runHint, 'idle');
 
-    console.log('[sessions] OK — /branch-execute prompt, 1:1 store, auto-discovery, dismissal, and hook tracking verified');
+    // 5. Title resolution: never leak raw /branch-execute prompt; prefer real conversation title
+    assert.equal(
+      isRawPromptLikeText(
+        '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13-重构/13.14-测试/施工计划.md\n\n正文',
+      ),
+      true,
+    );
+    assert.equal(isRawPromptLikeText('/goal  /plan-execute 13.12'), true);
+    assert.equal(isRawPromptLikeText('自发光GI与体素自适应施工计划'), false);
+    assert.equal(sanitizeSingleLineTitle('  第一行标题  \n第二行'), '第一行标题');
+
+    await store.bindSegment(BEVY_ROOT, {
+      segmentId: '13.11',
+      stepId: 13,
+      segmentTitle: '段11',
+      conversationId: 'hook-raw-1311',
+      title: '施工 13.11 · 段11',
+      source: 'launched',
+    });
+
+    const unavailableConvClient = { isAvailable: () => false };
+    const resolvedOffline = await resolveWorkspaceSessions({
+      rootPath: BEVY_ROOT,
+      workspaceData: wsData,
+      convMeta: { conversationId: 'hook-raw-1311' },
+      convMap: {
+        latest: null,
+        byProjectId: {},
+        byConversation: {
+          'hook-raw-1311': {
+            workspacePath: BEVY_ROOT,
+            firstUserInput:
+              '/branch-execute branch=goal/13.11 .agents/docs/开发步骤/13-全项目分模块重构/13.11-段11/施工计划.md',
+            lastUserInput:
+              '/branch-execute branch=goal/13.11 .agents/docs/开发步骤/13-全项目分模块重构/13.11-段11/施工计划.md',
+            detectedSegmentId: '13.11',
+            runHint: 'running',
+            updatedAt: 1700000900000,
+          },
+          'hook-auto-1312': {
+            workspacePath: BEVY_ROOT,
+            firstUserInput: '/goal  /plan-execute 13.12',
+            lastUserInput: '/goal  /plan-execute 13.12',
+            detectedSegmentId: '13.12',
+            runHint: 'running',
+            updatedAt: 1700000800000,
+          },
+        },
+      },
+      currentConvWorkspace: BEVY_ROOT,
+      sessionStore: store,
+      convClient: unavailableConvClient,
+      includeProjectConversations: true,
+    });
+    assert.equal(
+      resolvedOffline.sessionContext.sessionsBySegment['13.11']?.title,
+      '施工 13.11 · 段11',
+      'Offline bound session must fall back to stored segment title, never raw /branch-execute prompt',
+    );
+    assert.equal(
+      resolvedOffline.sessionContext.sessionsBySegment['13.12']?.title,
+      '施工 13.12 · 段12',
+      'Offline auto-discovered session must not display raw /goal /plan-execute prompt as title',
+    );
+    assert.equal(
+      resolvedOffline.projectConversations.find((c) => c.id === 'hook-raw-1311')?.title,
+      '施工 13.11 · 段11',
+      'Project conversation picker must not show raw /branch-execute command as title',
+    );
+
+    // When hook caches the real Antigravity conversation title, it must win over stored segment placeholder
+    const resolvedWithHookTitle = await resolveWorkspaceSessions({
+      rootPath: BEVY_ROOT,
+      workspaceData: wsData,
+      convMeta: { conversationId: 'hook-raw-1311' },
+      convMap: {
+        latest: null,
+        byProjectId: {},
+        byConversation: {
+          'hook-raw-1311': {
+            workspacePath: BEVY_ROOT,
+            title: '自发光GI与体素自适应施工计划',
+            firstUserInput:
+              '/branch-execute branch=goal/13.11 .agents/docs/开发步骤/13-全项目分模块重构/13.11-段11/施工计划.md',
+            detectedSegmentId: '13.11',
+            runHint: 'running',
+            updatedAt: 1700000900000,
+          },
+        },
+      },
+      currentConvWorkspace: BEVY_ROOT,
+      sessionStore: store,
+      convClient: unavailableConvClient,
+      includeProjectConversations: true,
+    });
+    assert.equal(
+      resolvedWithHookTitle.sessionContext.sessionsBySegment['13.11']?.title,
+      '自发光GI与体素自适应施工计划',
+      'Real conversation title cached by hook must take precedence over local placeholder',
+    );
+
+    // When LS API is available without targetProjectId, hook-seeded bindings must still hydrate via GetConversation
+    const hydrateOnlyClient = {
+      isAvailable: () => true,
+      async getConversation(id) {
+        if (id === 'hook-raw-1311') {
+          return {
+            ok: true,
+            missing: false,
+            conversation: {
+              id: 'hook-raw-1311',
+              projectId: '',
+              annotationTitle: '自发光GI与体素自适应施工计划',
+              title: '自发光GI与体素自适应施工计划',
+              summary: '/branch-execute branch=goal/13.11 .agents/docs/开发步骤/13.11.md',
+              metadataTags: [],
+              annotationTags: [],
+              runState: 'running',
+              archived: false,
+              pinned: true,
+              createdAt: 1700000000000,
+              updatedAt: 1700000950000,
+            },
+          };
+        }
+        return { ok: false, missing: true };
+      },
+      async listConversations() {
+        return { ok: true, conversations: [] };
+      },
+    };
+    const resolvedHydrated = await resolveWorkspaceSessions({
+      rootPath: BEVY_ROOT,
+      workspaceData: wsData,
+      convMeta: { conversationId: 'hook-raw-1311' },
+      convMap: {
+        latest: null,
+        byProjectId: {},
+        byConversation: {
+          'hook-raw-1311': {
+            workspacePath: BEVY_ROOT,
+            firstUserInput: '/branch-execute branch=goal/13.11 .agents/docs/开发步骤/13.11.md',
+            detectedSegmentId: '13.11',
+            runHint: 'running',
+            updatedAt: 1700000900000,
+          },
+        },
+      },
+      currentConvWorkspace: BEVY_ROOT,
+      sessionStore: store,
+      convClient: hydrateOnlyClient,
+      includeProjectConversations: true,
+    });
+    assert.equal(
+      resolvedHydrated.sessionContext.sessionsBySegment['13.11']?.title,
+      '自发光GI与体素自适应施工计划',
+      'Hook-seeded bound session must be hydrated via GetConversation to pick up annotations.title',
+    );
+    assert.equal(resolvedHydrated.sessionContext.sessionsBySegment['13.11']?.pinned, true);
+
+    // 6. Hook LS ConversationService enrichment (GetConversation on follow-up PreInvocation + ListConversations on Stop)
+    let mockTitleReady = false;
+    const mockLsServer = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const ch of req) chunks.push(ch);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/product.v1.ConversationService/GetConversation') {
+        res.end(
+          JSON.stringify({
+            id: body.conversationId,
+            metadata: { projectId: 'proj-mock-bevy', createTime: '2026-12-16T09:00:00Z' },
+            annotations: mockTitleReady
+              ? { title: '自发光GI与体素自适应施工计划', pinned: true }
+              : {},
+            state: {
+              summary: '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13.14.md',
+              runState: 'RUN_STATE_RUNNING',
+              updateTime: '2026-12-16T09:05:00Z',
+            },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/product.v1.ConversationService/ListConversations') {
+        res.end(
+          JSON.stringify({
+            conversations: [
+              {
+                id: 'hook-ls-conv',
+                metadata: { projectId: 'proj-mock-bevy', createTime: '2026-12-16T09:00:00Z' },
+                annotations: mockTitleReady
+                  ? { title: '自发光GI与体素自适应施工计划', pinned: true }
+                  : {},
+                state: {
+                  summary: '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13.14.md',
+                  runState: 'RUN_STATE_IDLE',
+                  updateTime: '2026-12-16T09:06:00Z',
+                },
+              },
+              {
+                id: 'sibling-conv-1313',
+                metadata: { projectId: 'proj-mock-bevy', createTime: '2026-12-16T08:00:00Z' },
+                annotations: { title: '室内高光遮蔽施工计划执行' },
+                state: {
+                  summary: '/branch-execute branch=goal/13.13 .agents/docs/开发步骤/13.13.md',
+                  runState: 'RUN_STATE_IDLE',
+                  updateTime: '2026-12-16T08:40:00Z',
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise((resolve) => mockLsServer.listen(0, '127.0.0.1', resolve));
+    const mockPort = mockLsServer.address().port;
+    const runHookWithLs = (payloadObj) =>
+      new Promise((resolve, reject) => {
+        const mockEnv = {
+          ...process.env,
+          PLUGIN_DATA: tmpDir,
+          ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${mockPort}`,
+          ANTIGRAVITY_CSRF_TOKEN: 'test-csrf',
+        };
+        delete mockEnv.ANTIGRAVITY_PROJECT_ID;
+        const child = spawn(process.execPath, [path.join(PLUGIN_ROOT, 'hooks', 'track-workspace.mjs')], {
+          env: mockEnv,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let out = '';
+        child.stdout.on('data', (d) => {
+          out += d.toString();
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) reject(new Error(`hook exited with ${code}`));
+          else resolve(out);
+        });
+        child.stdin.write(JSON.stringify(payloadObj));
+        child.stdin.end();
+      });
+    try {
+      await runHookWithLs({
+        hookEventName: 'PreInvocation',
+        invocationNum: 0,
+        conversationId: 'hook-ls-conv',
+        workspacePaths: [BEVY_ROOT],
+        lastUserInput: '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13.14.md',
+      });
+      convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
+      assert.equal(
+        convMapJson.byConversation['hook-ls-conv']?.title,
+        undefined,
+        'Hook must not store raw /branch-execute summary as title before annotations.title is generated',
+      );
+      assert.equal(convMapJson.byConversation['hook-ls-conv']?.projectId, 'proj-mock-bevy');
+
+      mockTitleReady = true;
+      await runHookWithLs({
+        hookEventName: 'PreInvocation',
+        invocationNum: 1,
+        conversationId: 'hook-ls-conv',
+        workspacePaths: [BEVY_ROOT],
+        lastUserInput: '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13.14.md',
+      });
+      convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
+      assert.equal(
+        convMapJson.byConversation['hook-ls-conv']?.title,
+        '自发光GI与体素自适应施工计划',
+        'Follow-up PreInvocation must capture newly generated annotations.title',
+      );
+
+      await runHookWithLs({
+        hookEventName: 'Stop',
+        conversationId: 'hook-ls-conv',
+        workspacePaths: [BEVY_ROOT],
+        lastUserInput: '/branch-execute branch=goal/13.14 .agents/docs/开发步骤/13.14.md',
+      });
+      convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
+      assert.equal(
+        convMapJson.byConversation['sibling-conv-1313']?.title,
+        '室内高光遮蔽施工计划执行',
+        'Stop hook project sync must populate real titles for sibling project conversations',
+      );
+    } finally {
+      mockLsServer.close();
+    }
+
+    console.log('[sessions] OK — /branch-execute prompt, 1:1 store, auto-discovery, title resolution, dismissal, and hook tracking verified');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }

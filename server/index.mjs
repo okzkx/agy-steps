@@ -252,6 +252,7 @@ function extractConversationMeta(extra) {
     return {
       conversationId: '',
       rootConversationId: '',
+      conversationTitle: '',
       artifactsDir: '',
       projectId: '',
       directPath: '',
@@ -289,6 +290,14 @@ function extractConversationMeta(extra) {
   return {
     conversationId: str(meta['antigravity.google/conversation_id']),
     rootConversationId: str(meta['antigravity.google/root_conversation_id']),
+    conversationTitle:
+      [
+        meta['antigravity.google/conversation_title'],
+        meta['com.google.antigravity/conversation_title'],
+        meta.conversationTitle,
+      ]
+        .map(str)
+        .find(Boolean) || '',
     artifactsDir: str(meta['antigravity.google/artifacts_dir']),
     projectId,
     directPath,
@@ -1152,7 +1161,7 @@ server.registerTool(
 
       if (convClient.isAvailable()) {
         const existing = await convClient.getConversation(conversationId, { forceRefresh: true });
-        const existingTitle = existing.ok ? existing.conversation?.title || '' : '';
+        const existingTitle = existing.ok ? existing.conversation?.annotationTitle || '' : '';
         const existingTags = existing.ok ? existing.conversation?.annotationTags || [] : [];
         const mergedTags = Array.from(new Set([...existingTags, ...desiredTags]));
         const annotations = { tags: mergedTags };
@@ -1166,7 +1175,7 @@ server.registerTool(
         if (upd.ok) {
           renamed = Boolean(annotations.title);
           pinned = Boolean(upd.conversation?.pinned ?? annotations.pinned);
-          finalTitle = upd.conversation?.title || annotations.title || existingTitle;
+          finalTitle = upd.conversation?.annotationTitle || annotations.title || existingTitle;
         } else {
           finalTitle = existingTitle;
         }
@@ -1330,7 +1339,7 @@ server.registerTool(
         stepId: args.stepId,
         segmentTitle: args.segmentTitle || '',
         conversationId: created.conversation.id,
-        title: created.conversation.title || title,
+        title: created.conversation.annotationTitle || title,
         source: 'launched',
       });
 
@@ -1341,7 +1350,7 @@ server.registerTool(
 
       return appResult({
         conversationId: created.conversation.id,
-        title: created.conversation.title || title,
+        title: created.conversation.annotationTitle || title,
         pinned,
         binding,
         sessionContext: after.sessionContext,
