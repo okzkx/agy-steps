@@ -198,7 +198,7 @@ export const ExtensionsView: React.FC<ExtensionsViewProps> = ({
                   className="chip-action chip-run"
                   onClick={() =>
                     onSendMessage(
-                      `请评估外置拓展需求 ${item.id}（${item.title}），帮我整理成纯文档立案计划（不改代码）。`,
+                      `请评估外置拓展需求 ${item.id}（${item.title}），帮我整理成纯文档立案计划（不改代码）；施工计划、目标、边界与验收标准请全部用大白话写清楚，让人一眼看懂。`,
                     )
                   }
                 >

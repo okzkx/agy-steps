@@ -20,7 +20,7 @@ description: 打开右侧可视化开发步骤面板（Agy Steps MCP App），�
 
 ## 统一文档结构约定（`schema: agy-steps/v1`）
 
-当维护或新增步骤文档时，保持以下 YAML Frontmatter 与正文同步（同时插件对旧格式 Markdown 提供平滑回退解析）：
+当维护或新增步骤文档时，保持以下 YAML Frontmatter 与正文同步（同时插件对旧格式 Markdown 提供平滑回退解析），并严格遵守**全程大白话原则**：路线图目标、步骤/段 README、施工计划（`施工计划：*.md`）、小步任务拆解、结果信息、Git commit 标题与正文以及待修复/外置拓展条目，**全部必须用普通人一眼能看懂的大白话写清楚**（说清遇到什么问题、打算怎么做、做成后怎么算过关、实际结果如何、不碰什么），严禁堆砌晦涩黑话或大段代码符号墙；必须提及文件名、配置项或技术词时，紧跟一句人话说明其作用。
 
 1. **路线图正本（`学习目标实现步骤.md`）**：`kind: roadmap`，含 `current_step`、`next_segment`、`registries.{fixes,extensions}`、`notes_root`、`research_index`。
 2. **步骤 README（`N-名称/README.md`）**：`kind: step`，含 `id`、`title`、`milestone`、`status`（`completed | in_progress | planned`）、`status_label`、`summary`、`docs.{plans,designs,research,reports}`；尚无子目录的步骤可用 `segments[]` 声明内联分段。

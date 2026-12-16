@@ -177,7 +177,9 @@ export const FixesView: React.FC<FixesViewProps> = ({
                   type="button"
                   className="chip-action chip-run"
                   onClick={() =>
-                    onSendMessage(`请结合待修复清单分析并制定 ${item.id}（${item.title}）的修复方案。`)
+                    onSendMessage(
+                      `请结合待修复清单分析并制定 ${item.id}（${item.title}）的修复方案，问题描述、修复目标、改动方案与预期结果请全部用大白话写清楚。`,
+                    )
                   }
                 >
                   <IconChat size={11} /> 让 AI 分析修复

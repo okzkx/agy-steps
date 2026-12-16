@@ -236,7 +236,11 @@ export const DocReader: React.FC<DocReaderProps> = ({
               type="button"
               className="icon-btn"
               title="发给当前对话 AI 解读"
-              onClick={() => onSendMessage(`请结合文档 \`${doc.relPath}\` 为我总结核心设计要点与关键结论。`)}
+              onClick={() =>
+                onSendMessage(
+                  `请结合文档 \`${doc.relPath}\` 用大白话为我总结核心目标、做法与关键结论，不要堆晦涩黑话。`,
+                )
+              }
             >
               <IconChat size={14} />
             </button>

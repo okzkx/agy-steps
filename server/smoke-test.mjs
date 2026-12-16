@@ -214,6 +214,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.ok(prompt.includes('type(13.12.K): 摘要'));
     assert.ok(prompt.includes('不再为 `13.12.K` 单独新建文档（`13.12.K-*.md`）或子文件夹（`13.12.K-*/`）'));
     assert.ok(prompt.includes('未通过 `/merge-chain` 合入主干前'));
+    assert.ok(prompt.includes('全程用大白话写清'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
     assert.equal(buildSegmentSessionTitle('13.12', '清理'), '施工 13.12 · 清理');
@@ -235,6 +236,7 @@ async function testSessionStoreAndAutoDiscovery() {
       closeout.startsWith('/merge-chain --source goal/13.12 --target main --message "feat(13.12): 双面几何阴影与法线修复"\n'),
     );
     assert.ok(closeout.includes('无需为小步骤补建 `13.12.K` 独立文档或文件夹'));
+    assert.ok(closeout.includes('全部必须用大白话写清楚'));
     assert.ok(closeout.includes('status: completed'));
     assert.ok(closeout.includes('git branch -d goal/13.12'));
 
