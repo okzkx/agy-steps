@@ -68,6 +68,10 @@ const DOC_GROUP_META: Array<{ key: DocCategory; label: string; badge: string }> 
   { key: 'report', label: '验收复核与压测报告', badge: '验收' },
 ];
 
+function stripCommitScopePrefix(subject: string): string {
+  return subject.replace(/^[a-zA-Z][a-zA-Z0-9_-]*(?:\([^)]+\))?!?\s*[:：]\s*/, '').trim();
+}
+
 export const StepDetailView: React.FC<StepDetailViewProps> = ({
   step,
   roadmapDoc = null,
@@ -97,6 +101,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   const [segFilter, setSegFilter] = useState<'all' | 'pending' | 'done'>('all');
   const [expandedSegId, setExpandedSegId] = useState<string | null>(focusSegmentId || null);
   const [expandedBranchSegId, setExpandedBranchSegId] = useState<string | null>(null);
+  const [expandedTaskCommits, setExpandedTaskCommits] = useState<Record<string, boolean>>({});
+  const [expandedBranchCommitKeys, setExpandedBranchCommitKeys] = useState<Record<string, boolean>>({});
   const [proseMode, setProseMode] = useState<'plan' | 'result'>('plan');
   const [proseExpanded, setProseExpanded] = useState<boolean>(false);
   const focusedRef = useRef<HTMLDivElement>(null);
@@ -104,7 +110,17 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   useEffect(() => {
     setProseExpanded(false);
     setExpandedBranchSegId(null);
+    setExpandedTaskCommits({});
+    setExpandedBranchCommitKeys({});
   }, [step?.id]);
+
+  const toggleTaskCommit = (taskKey: string) => {
+    setExpandedTaskCommits((prev) => ({ ...prev, [taskKey]: !prev[taskKey] }));
+  };
+
+  const toggleBranchCommit = (commitKey: string) => {
+    setExpandedBranchCommitKeys((prev) => ({ ...prev, [commitKey]: !prev[commitKey] }));
+  };
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -227,6 +243,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
               key: c.sha,
               shortSha: c.shortSha,
               subject: c.subject,
+              body: c.body || '',
+              timestamp: c.timestamp,
               taskIds: c.taskIds,
             })),
           }
@@ -238,6 +256,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                 key: `${c.shortSha}-${i}`,
                 shortSha: c.shortSha,
                 subject: c.subject,
+                body: c.body || '',
+                timestamp: c.timestamp || 0,
                 taskIds: c.taskIds,
               })),
             }
@@ -574,25 +594,59 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
 
                 {branchCommitsOpen && expandableCommits && (
                   <div className="seg-git-commits">
-                    {expandableCommits.items.map((c) => (
-                      <div key={c.key} className="git-commit-row">
-                        <button
-                          type="button"
-                          className="git-commit-sha mono"
-                          title={`点击复制提交 ${c.shortSha}（可用于 /merge-chain --commit ${c.shortSha}）`}
-                          onClick={() => onCopyCommitSha(c.shortSha, c.taskIds[0] || seg.id)}
+                    {expandableCommits.items.map((c) => {
+                      const cKey = `${seg.id}:${c.key}`;
+                      const isExpanded = Boolean(expandedBranchCommitKeys[cKey]);
+                      const hasBody = Boolean(c.body && c.body.trim());
+                      return (
+                        <div
+                          key={c.key}
+                          className={`git-commit-item ${isExpanded ? 'is-expanded' : ''}`}
                         >
-                          <IconCommit size={10} />
-                          {c.shortSha.slice(0, 7)}
-                        </button>
-                        {c.taskIds.length > 0 && (
-                          <span className="git-commit-task mono">{c.taskIds.join(', ')}</span>
-                        )}
-                        <span className="git-commit-subj" title={c.subject}>
-                          {c.subject}
-                        </span>
-                      </div>
-                    ))}
+                          <div className="git-commit-row">
+                            <button
+                              type="button"
+                              className="git-commit-sha mono"
+                              title={`点击复制提交 ${c.shortSha}（可用于 /merge-chain --commit ${c.shortSha}）`}
+                              onClick={() => onCopyCommitSha(c.shortSha, c.taskIds[0] || seg.id)}
+                            >
+                              <IconCommit size={10} />
+                              {c.shortSha.slice(0, 7)}
+                            </button>
+                            {c.taskIds.length > 0 && (
+                              <span className="git-commit-task mono">{c.taskIds.join(', ')}</span>
+                            )}
+                            <button
+                              type="button"
+                              className={`git-commit-subj-btn ${hasBody ? 'has-body' : ''}`}
+                              title={hasBody ? `${c.subject}\n点击展开/收起提交正文` : c.subject}
+                              onClick={() => {
+                                if (hasBody) toggleBranchCommit(cKey);
+                              }}
+                            >
+                              <span className="git-commit-subj">{c.subject}</span>
+                              {hasBody && (
+                                <span className="git-commit-caret">
+                                  {isExpanded ? (
+                                    <IconChevronDown size={11} />
+                                  ) : (
+                                    <IconChevronRight size={11} />
+                                  )}
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                          {isExpanded && hasBody && (
+                            <div
+                              className="git-commit-body md-body md-compact"
+                              dangerouslySetInnerHTML={{
+                                __html: renderMarkdownSafe(c.body).html,
+                              }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -680,73 +734,135 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
               )}
             </div>
 
-            {/* N.M.K Tasks Table */}
+            {/* N.M.K Tasks & Commit Records */}
             {seg.tasks.length > 0 && (
               <div className="seg-tasks">
-                <div className="seg-sub-label">任务与施工记录（{seg.tasks.length}）</div>
+                <div className="seg-sub-label">任务与提交记录（{seg.tasks.length}）</div>
                 <div className="task-list">
                   {seg.tasks.map((t) => {
                     const commits = t.commits || [];
                     const primaryCommit = commits.length > 0 ? commits[commits.length - 1] : null;
                     const extraCommits = commits.length > 1 ? commits.length - 1 : 0;
+                    const taskKey = `${seg.id}:${t.id}`;
+                    const isCommitOpen = Boolean(expandedTaskCommits[taskKey]);
+                    const hasDocResult = Boolean(t.result && t.result !== '尚未开工');
+                    const commitResultFallback =
+                      !hasDocResult && primaryCommit
+                        ? stripCommitScopePrefix(primaryCommit.subject)
+                        : '';
                     const commitTooltip = primaryCommit
                       ? `${commits
                           .map((c) => `${c.shortSha} ${c.subject}`)
-                          .join('\n')}\n点击复制 SHA（可用于 /merge-chain --commit ${primaryCommit.shortSha}）`
+                          .join('\n')}\n点击展开/收起完整 Git 提交正文`
                       : '';
 
                     return (
                       <div
                         key={t.id}
-                        className={`task-row ${primaryCommit ? 'has-commit' : ''}`}
+                        className={`task-row ${primaryCommit ? 'has-commit' : ''} ${
+                          isCommitOpen ? 'is-commit-open' : ''
+                        }`}
                       >
-                        <span className="task-id mono">{t.id}</span>
-                        <div className="task-content">
-                          <div className="task-plan">{t.plan}</div>
-                          {t.result && t.result !== '尚未开工' && (
-                            <div className="task-result">{t.result}</div>
-                          )}
-                        </div>
-                        <div className="task-row-right">
-                          {primaryCommit ? (
-                            <button
-                              type="button"
-                              className={`task-commit-chip is-committed mono ${
-                                primaryCommit.merged ? 'is-merged' : 'is-branch'
-                              }`}
-                              title={commitTooltip}
-                              onClick={() => onCopyCommitSha(primaryCommit.shortSha, t.id)}
-                            >
-                              <IconCommit size={10} />
-                              <span>
-                                {primaryCommit.shortSha.slice(0, 7)}
-                                {extraCommits > 0 ? ` +${extraCommits}` : ''}
-                              </span>
-                            </button>
-                          ) : (
-                            isGitRepo &&
-                            Boolean(segGit?.branchName) &&
-                            !segGit?.merged && (
-                              <span
-                                className="task-commit-chip is-uncommitted"
-                                title={`规范要求每小步独立验收后单笔提交：type(${t.id}): 摘要`}
+                        <div className="task-row-head">
+                          <span className="task-id mono">{t.id}</span>
+                          <div className="task-content">
+                            <div className="task-plan">{t.plan}</div>
+                            {hasDocResult ? (
+                              <div className="task-result">{t.result}</div>
+                            ) : commitResultFallback ? (
+                              <div className="task-result task-result-commit">
+                                {commitResultFallback}
+                              </div>
+                            ) : null}
+                          </div>
+                          <div className="task-row-right">
+                            {primaryCommit ? (
+                              <button
+                                type="button"
+                                className={`task-commit-chip is-committed mono ${
+                                  primaryCommit.merged ? 'is-merged' : 'is-branch'
+                                } ${isCommitOpen ? 'is-open' : ''}`}
+                                title={commitTooltip}
+                                onClick={() => toggleTaskCommit(taskKey)}
                               >
-                                待提交
-                              </span>
-                            )
-                          )}
-                          {t.docPath ? (
-                            <button
-                              type="button"
-                              className="task-doc-link"
-                              onClick={() => onOpenDoc(t.docPath!, `${t.id} ${t.docLabel}`)}
-                            >
-                              {t.docLabel || '记录'}
-                            </button>
-                          ) : (
-                            <span className="task-pending-tag">{t.docLabel || '待施工'}</span>
-                          )}
+                                <IconCommit size={10} />
+                                <span>
+                                  {primaryCommit.shortSha.slice(0, 7)}
+                                  {extraCommits > 0 ? ` +${extraCommits}` : ''}
+                                </span>
+                                {isCommitOpen ? (
+                                  <IconChevronDown size={10} />
+                                ) : (
+                                  <IconChevronRight size={10} />
+                                )}
+                              </button>
+                            ) : (
+                              isGitRepo &&
+                              Boolean(segGit?.branchName) &&
+                              !segGit?.merged && (
+                                <span
+                                  className="task-commit-chip is-uncommitted"
+                                  title={`规范要求每小步独立验收后单笔提交：type(${t.id}): 摘要（正文写施工结果）`}
+                                >
+                                  待提交
+                                </span>
+                              )
+                            )}
+                            {t.docPath ? (
+                              <button
+                                type="button"
+                                className="task-doc-link"
+                                onClick={() => onOpenDoc(t.docPath!, `${t.id} ${t.docLabel}`)}
+                              >
+                                {t.docLabel || '记录'}
+                              </button>
+                            ) : !primaryCommit ? (
+                              <span className="task-pending-tag">{t.docLabel || '待施工'}</span>
+                            ) : null}
+                          </div>
                         </div>
+
+                        {isCommitOpen && commits.length > 0 && (
+                          <div className="task-commit-drawer">
+                            {commits.map((c) => (
+                              <div key={c.sha || c.shortSha} className="commit-msg-card">
+                                <div className="commit-msg-head">
+                                  <span className="commit-msg-sha mono">
+                                    {c.shortSha.slice(0, 7)}
+                                  </span>
+                                  <span className="commit-msg-subject" title={c.subject}>
+                                    {c.subject}
+                                  </span>
+                                  {c.timestamp > 0 && (
+                                    <span className="commit-msg-time muted-tiny">
+                                      {formatRelativeTime(c.timestamp)}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="git-copy-mini-btn"
+                                    title={`复制提交 ${c.shortSha}（可用于 /merge-chain --commit ${c.shortSha}）`}
+                                    onClick={() => onCopyCommitSha(c.shortSha, t.id)}
+                                  >
+                                    <IconCopy size={10} />
+                                  </button>
+                                </div>
+                                {c.body && c.body.trim() ? (
+                                  <div
+                                    className="commit-msg-body md-body md-compact"
+                                    dangerouslySetInnerHTML={{
+                                      __html: renderMarkdownSafe(c.body).html,
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="commit-msg-empty">
+                                    仅单行提交标题（无正文说明）
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

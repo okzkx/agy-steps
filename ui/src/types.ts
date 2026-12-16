@@ -61,6 +61,7 @@ export interface TaskCommitRef {
   sha: string;
   shortSha: string;
   subject: string;
+  body?: string;
   timestamp: number;
   onBranch: string | null;
   merged: boolean;
@@ -70,6 +71,7 @@ export interface BranchCommitRef {
   sha: string;
   shortSha: string;
   subject: string;
+  body?: string;
   timestamp: number;
   taskIds: string[];
 }
@@ -77,6 +79,8 @@ export interface BranchCommitRef {
 export interface MergeCommitItem {
   shortSha: string;
   subject: string;
+  body?: string;
+  timestamp?: number;
   taskIds: string[];
 }
 
