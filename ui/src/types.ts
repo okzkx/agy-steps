@@ -57,6 +57,85 @@ export interface SessionContextPayload {
   sessionsSignature: string;
 }
 
+export interface TaskCommitRef {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  timestamp: number;
+  onBranch: string | null;
+  merged: boolean;
+}
+
+export interface BranchCommitRef {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  timestamp: number;
+  taskIds: string[];
+}
+
+export interface MergeCommitItem {
+  shortSha: string;
+  subject: string;
+  taskIds: string[];
+}
+
+export interface MergeCommitSummary {
+  sha: string;
+  shortSha: string;
+  subject: string;
+  timestamp: number;
+  commitCount: number;
+}
+
+export interface MergeCommitDetail extends MergeCommitSummary {
+  commits: MergeCommitItem[];
+}
+
+export interface SegmentGitSummary {
+  segmentId: string;
+  expectedBranch: string;
+  branchName: string | null;
+  isCurrent: boolean;
+  merged: boolean;
+  awaitingMerge?: boolean;
+  aheadCount: number;
+  behindCount: number;
+  headSha: string;
+  headSubject: string;
+  updatedAt: number;
+  branchCommitCount: number;
+  matchedTaskCount: number;
+  totalTaskCount: number;
+  mergeCommit?: MergeCommitSummary | null;
+}
+
+export interface SegmentGitDetail {
+  expectedBranch: string;
+  branchName: string | null;
+  isCurrent: boolean;
+  merged: boolean;
+  awaitingMerge?: boolean;
+  aheadCount: number;
+  behindCount: number;
+  headSha: string;
+  headSubject: string;
+  updatedAt: number;
+  matchedTaskCount: number;
+  branchCommits: BranchCommitRef[];
+  mergeCommit?: MergeCommitDetail | null;
+}
+
+export interface GitContextPayload {
+  isGitRepo: boolean;
+  repoRoot: string;
+  currentBranch: string;
+  baseBranch: string;
+  headSha: string;
+  gitSignature: string;
+  segmentsById: Record<string, SegmentGitSummary>;
+}
+
 export interface SegmentLaunchTarget {
   stepId: number;
   stepTitle?: string;
@@ -65,6 +144,22 @@ export interface SegmentLaunchTarget {
   planDoc?: string | null;
   readmePath?: string | null;
   summary?: string;
+  branchName?: string;
+  tasks?: Array<{ id: string; plan: string }>;
+}
+
+export interface SegmentCloseoutTarget {
+  stepId: number;
+  stepTitle?: string;
+  segmentId: string;
+  segmentTitle: string;
+  branchName: string;
+  baseBranch?: string;
+  commitSha?: string;
+  readmePath?: string | null;
+  stepReadmePath?: string | null;
+  roadmapDoc?: string | null;
+  planDoc?: string | null;
 }
 
 export interface WorkspaceEntry {
@@ -127,6 +222,7 @@ export interface SegmentTask {
   result: string;
   docPath: string | null;
   docLabel: string;
+  commits?: TaskCommitRef[];
 }
 
 export interface SegmentDetail {
@@ -144,6 +240,7 @@ export interface SegmentDetail {
   guideDoc: string | null;
   tasks: SegmentTask[];
   docs: DocRef[];
+  git?: SegmentGitDetail;
 }
 
 export interface StepCounts {
@@ -192,6 +289,12 @@ export interface StepDetail {
   counts: StepCounts;
   segments: SegmentDetail[];
   docs: DocRef[];
+  gitRepo?: {
+    isGitRepo: boolean;
+    currentBranch: string;
+    baseBranch: string;
+    headSha: string;
+  };
 }
 
 export interface NextFocusInfo {
@@ -204,6 +307,7 @@ export interface NextFocusInfo {
   summary: string;
   planDoc: string | null;
   readmeDoc: string | null;
+  tasks?: Array<{ id: string; plan: string }>;
 }
 
 export interface GlobalStats {
@@ -358,6 +462,7 @@ export interface InitialPayload {
   resolution: WorkspaceResolutionInfo;
   monitorState: MonitorStateInfo;
   sessionContext?: SessionContextPayload | null;
+  gitContext?: GitContextPayload | null;
   workspaces: WorkspaceEntry[];
   uiPrefs: UiPrefs;
   scanRoots: string[];

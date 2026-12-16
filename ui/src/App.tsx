@@ -25,16 +25,19 @@ import { SessionBindModal } from './components/SessionBindModal';
 import { StepDetailView } from './components/StepDetailView';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
 import {
+  buildCloseoutPrompt,
   buildConstructionPrompt,
   buildSegmentSessionTitle,
   extractNewConversationId,
 } from './sessionPrompt';
 import type {
   DocReadResult,
+  GitContextPayload,
   InitialPayload,
   MonitorStateInfo,
   PrimaryTab,
   ProjectConversationEntry,
+  SegmentCloseoutTarget,
   SegmentLaunchTarget,
   SessionContextPayload,
   StepDetail,
@@ -155,6 +158,7 @@ export default function App() {
   const [docError, setDocError] = useState('');
 
   const [sessionContext, setSessionContext] = useState<SessionContextPayload | null>(null);
+  const [gitContext, setGitContext] = useState<GitContextPayload | null>(null);
   const [launchingSegmentId, setLaunchingSegmentId] = useState<string | null>(null);
   const [sessionModalTarget, setSessionModalTarget] = useState<SegmentLaunchTarget | null>(null);
   const [projectConversations, setProjectConversations] = useState<ProjectConversationEntry[]>([]);
@@ -173,6 +177,7 @@ export default function App() {
   const monitorSigRef = useRef<string>('');
   const docSigRef = useRef<string>('');
   const sessionsSigRef = useRef<string>('');
+  const gitSigRef = useRef<string>('');
   const manualLockRef = useRef(false);
   const activeRootRef = useRef('');
   const selectedStepIdRef = useRef<number | null>(null);
@@ -200,6 +205,10 @@ export default function App() {
     if (payload.sessionContext !== undefined) {
       setSessionContext(payload.sessionContext || null);
       sessionsSigRef.current = payload.sessionContext?.sessionsSignature || '';
+    }
+    if (payload.gitContext !== undefined) {
+      setGitContext(payload.gitContext || null);
+      gitSigRef.current = payload.gitContext?.gitSignature || '';
     }
     if (payload.monitorState?.stepsSignature) {
       monitorSigRef.current = payload.monitorState.stepsSignature;
@@ -382,6 +391,10 @@ export default function App() {
           setSessionContext(res.sessionContext || null);
           sessionsSigRef.current = res.sessionContext?.sessionsSignature || '';
         }
+        if (res.gitContext !== undefined) {
+          setGitContext(res.gitContext || null);
+          gitSigRef.current = res.gitContext?.gitSignature || '';
+        }
         if (res.workspaces) setWorkspaces(res.workspaces);
         if (res.suggestedScanDir) setSuggestedScanDir(res.suggestedScanDir);
         if (res.monitorState?.stepsSignature) {
@@ -431,6 +444,7 @@ export default function App() {
             resolution: WorkspaceResolutionInfo;
             monitorState: MonitorStateInfo | null;
             sessionContext?: SessionContextPayload | null;
+            gitContext?: GitContextPayload | null;
           }>('steps_resolve_active', {
             hostContextPath: hostPathRef.current || undefined,
             watchRootPath: activeRootRef.current,
@@ -443,6 +457,13 @@ export default function App() {
           ) {
             sessionsSigRef.current = probe.sessionContext.sessionsSignature;
             setSessionContext(probe.sessionContext);
+          }
+
+          let gitChanged = false;
+          if (probe.gitContext && probe.gitContext.gitSignature !== gitSigRef.current) {
+            gitChanged = Boolean(gitSigRef.current);
+            gitSigRef.current = probe.gitContext.gitSignature;
+            setGitContext(probe.gitContext);
           }
 
           const autoSig = `${normalizePathKey(probe.activeRoot)}:${probe.resolution?.source || ''}`;
@@ -461,6 +482,8 @@ export default function App() {
             probe.monitorState.stepsSignature !== monitorSigRef.current
           ) {
             monitorSigRef.current = probe.monitorState.stepsSignature;
+            await reloadWorkspace(activeRootRef.current, { manual: manualLockRef.current, silent: true });
+          } else if (gitChanged) {
             await reloadWorkspace(activeRootRef.current, { manual: manualLockRef.current, silent: true });
           } else if (
             currentDocPathRef.current &&
@@ -485,7 +508,7 @@ export default function App() {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [isConnected, previewBridge, callServerTool, reloadWorkspace, fetchDoc]);
+  }, [isConnected, previewBridge, callServerTool, reloadWorkspace, fetchStepDetail, fetchDoc]);
 
   const isSplitMode = useMemo(() => {
     if (uiPrefs.layoutMode === 'split') return true;
@@ -663,6 +686,104 @@ export default function App() {
     [showToast],
   );
 
+  const handleCopyCommitSha = useCallback(
+    (sha: string, label: string) => {
+      const text = sha.trim();
+      if (!text) return;
+      const done = () => showToast(`已复制 ${label} 提交 ${text}（可用于 /merge-chain）`);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(done)
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              done();
+            } catch {
+              showToast(`${label} 提交：${text}`);
+            }
+          });
+      } else {
+        showToast(`${label} 提交：${text}`);
+      }
+    },
+    [showToast],
+  );
+
+  const handleCopyMergeChain = useCallback(
+    (cmd: string, segmentId: string) => {
+      const text = cmd.trim();
+      if (!text) return;
+      const done = () => showToast(`已复制分段 ${segmentId} 的 /merge-chain 合入命令`);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(done)
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              done();
+            } catch {
+              showToast(text);
+            }
+          });
+      } else {
+        showToast(text);
+      }
+    },
+    [showToast],
+  );
+
+  const handleCloseoutSegment = useCallback(
+    async (target: SegmentCloseoutTarget) => {
+      const prompt = buildCloseoutPrompt(target);
+      const sameProject = sessionContext?.workspaceMatchesCurrent !== false;
+
+      if (app && canMessage && sameProject) {
+        try {
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+          });
+          showToast(`已发送 ${target.segmentId} 收官指令（流转收官文档并执行 /merge-chain）`);
+          return;
+        } catch {
+          // Fall through to clipboard fallback
+        }
+      }
+
+      if (previewBridge) {
+        showToast(`已发送 ${target.segmentId} 收官指令（流转收官文档并执行 /merge-chain）`);
+        return;
+      }
+
+      const fallbackMsg = `已复制 ${target.segmentId} 收官指令，请在目标工程会话粘贴发送`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(prompt)
+          .then(() => showToast(fallbackMsg))
+          .catch(() => showToast(`请在对话中发送 /merge-chain --source ${target.branchName}`));
+      } else {
+        showToast(`请在对话中发送 /merge-chain --source ${target.branchName}`);
+      }
+    },
+    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+  );
+
   const refreshSessionsModalData = useCallback(
     async (forceRefresh = true) => {
       if (!activeRoot) return;
@@ -811,6 +932,8 @@ export default function App() {
           planDoc: target.planDoc,
           readmePath: target.readmePath,
           summary: target.summary,
+          branchName: target.branchName,
+          tasks: target.tasks,
           prompt,
           previousConversationId: replaceExisting ? existing?.conversationId : undefined,
         });
@@ -983,6 +1106,7 @@ export default function App() {
           filter={roadmapFilter}
           selectedStepId={selectedStepId}
           sessionContext={sessionContext}
+          gitContext={gitContext}
           launchingSegmentId={launchingSegmentId}
           canMessage={canMessage}
           canAttach={canAttach}
@@ -995,6 +1119,8 @@ export default function App() {
           onOpenSessionManager={handleOpenSessionManager}
           onSendSegmentToCurrent={handleSendSegmentToCurrent}
           onCopySessionTitle={handleCopySessionTitle}
+          onCopyMergeChain={handleCopyMergeChain}
+          onCloseoutSegment={handleCloseoutSegment}
         />
       );
     }
@@ -1233,6 +1359,7 @@ export default function App() {
               ) : (
                 <StepDetailView
                   step={stepDetail}
+                  roadmapDoc={workspace?.roadmap?.roadmapDoc || null}
                   loading={stepDetailLoading}
                   error={stepDetailError}
                   initialSubTab={stepSubTab}
@@ -1251,6 +1378,9 @@ export default function App() {
                   onOpenSessionManager={handleOpenSessionManager}
                   onSendSegmentToCurrent={handleSendSegmentToCurrent}
                   onCopySessionTitle={handleCopySessionTitle}
+                  onCopyCommitSha={handleCopyCommitSha}
+                  onCopyMergeChain={handleCopyMergeChain}
+                  onCloseoutSegment={handleCloseoutSegment}
                 />
               )}
             </div>
@@ -1277,6 +1407,7 @@ export default function App() {
         ) : showNarrowStep ? (
           <StepDetailView
             step={stepDetail}
+            roadmapDoc={workspace?.roadmap?.roadmapDoc || null}
             loading={stepDetailLoading}
             error={stepDetailError}
             initialSubTab={stepSubTab}
@@ -1298,6 +1429,9 @@ export default function App() {
             onOpenSessionManager={handleOpenSessionManager}
             onSendSegmentToCurrent={handleSendSegmentToCurrent}
             onCopySessionTitle={handleCopySessionTitle}
+            onCopyCommitSha={handleCopyCommitSha}
+            onCopyMergeChain={handleCopyMergeChain}
+            onCloseoutSegment={handleCloseoutSegment}
           />
         ) : (
           renderPrimaryPane()
@@ -1326,6 +1460,11 @@ export default function App() {
         currentSession={
           sessionModalTarget
             ? sessionContext?.sessionsBySegment?.[sessionModalTarget.segmentId] || null
+            : null
+        }
+        segmentGit={
+          sessionModalTarget
+            ? gitContext?.segmentsById?.[sessionModalTarget.segmentId] || null
             : null
         }
         sessionContext={sessionContext}

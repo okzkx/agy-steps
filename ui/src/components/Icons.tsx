@@ -182,3 +182,38 @@ export const IconPlusChat: React.FC<IconProps> = ({ size = 13, className }) => (
     <path d="M8 5.4V9.2M6.1 7.3H9.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
   </svg>
 );
+
+export const IconBranch: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="11.5" cy="5.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <path
+      d="M4.5 5.1V10.9M11.5 7.1C11.5 9.4 9.5 10.2 6.1 10.2"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const IconCommit: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <circle cx="8" cy="8" r="2.6" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M1.8 8H5.4M10.6 8H14.2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+  </svg>
+);
+
+export const IconMerge: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <circle cx="4.5" cy="3.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="4.5" cy="12.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="11.5" cy="10.5" r="1.6" stroke="currentColor" strokeWidth="1.35" />
+    <path
+      d="M4.5 5.1V10.9M4.5 5.2C4.5 7.4 6.7 8.4 9.9 10"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);

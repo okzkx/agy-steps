@@ -1,16 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  buildDefaultSegmentBranch,
   buildSegmentSessionTitle,
   formatRelativeTime,
   getRunStateLabel,
 } from '../sessionPrompt';
 import type {
   ProjectConversationEntry,
+  SegmentGitSummary,
   SegmentLaunchTarget,
   SegmentSessionInfo,
   SessionContextPayload,
 } from '../types';
 import {
+  IconBranch,
   IconCheck,
   IconClose,
   IconCopy,
@@ -26,6 +29,7 @@ interface SessionBindModalProps {
   open: boolean;
   target: SegmentLaunchTarget | null;
   currentSession: SegmentSessionInfo | null;
+  segmentGit?: SegmentGitSummary | null;
   sessionContext: SessionContextPayload | null;
   conversations: ProjectConversationEntry[];
   loading: boolean;
@@ -45,6 +49,7 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
   open,
   target,
   currentSession,
+  segmentGit,
   sessionContext,
   conversations,
   loading,
@@ -102,6 +107,8 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
       : null;
 
   const suggestedTitle = buildSegmentSessionTitle(target.segmentId, target.segmentTitle);
+  const expectedBranch =
+    segmentGit?.branchName || target.branchName || buildDefaultSegmentBranch(target.segmentId);
 
   return (
     <div className="search-backdrop" onMouseDown={onClose}>
@@ -111,6 +118,21 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
           <div className="session-modal-title-wrap">
             <span className="session-seg-pill mono">{target.segmentId}</span>
             <h3 className="session-modal-title">{target.segmentTitle}</h3>
+            {segmentGit?.branchName && (
+              <span
+                className={`git-branch-pill mono ${
+                  segmentGit.isCurrent
+                    ? 'is-current'
+                    : segmentGit.merged
+                      ? 'is-merged'
+                      : 'is-active'
+                }`}
+                title={`关联分支 ${segmentGit.branchName}`}
+              >
+                <IconBranch size={10} />
+                {segmentGit.branchName}
+              </span>
+            )}
           </div>
           <div className="session-modal-head-actions">
             <button
@@ -230,7 +252,11 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
             <section className="session-empty-cta">
               <div className="session-empty-text">
                 <strong>本段尚未关联专属会话</strong>
-                <span>推荐一键新建专属会话，自动命名并发送 `/plan-execute {target.segmentId}`。</span>
+                <span>
+                  推荐一键新建专属会话，自动命名并发送{' '}
+                  <code>/branch-execute branch={expectedBranch}</code>（每小步{' '}
+                  <code>{target.segmentId}.K</code> 对应一笔提交）。
+                </span>
               </div>
               <button
                 type="button"
