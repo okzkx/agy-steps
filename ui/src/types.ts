@@ -1,0 +1,333 @@
+export type PrimaryTab = 'roadmap' | 'fixes' | 'extensions' | 'docs';
+export type StepStatus = 'completed' | 'in_progress' | 'planned';
+export type SegmentStatus =
+  | 'completed'
+  | 'in_progress'
+  | 'planned'
+  | 'partial'
+  | 'deferred'
+  | 'promoted';
+export type DocCategory = 'plan' | 'design' | 'research' | 'report' | 'log' | 'note';
+export type FixStatus = 'open' | 'in_progress' | 'partial' | 'closed';
+export type ExtensionStatus =
+  | 'backlog'
+  | 'partial_done'
+  | 'partial_mitigated'
+  | 'no_plan'
+  | 'frozen';
+
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  isWorkspaceRoot: boolean;
+  isPinned: boolean;
+  lastOpened: number;
+  hasSteps?: boolean;
+}
+
+export interface WorkspaceResolutionInfo {
+  source: string;
+  isFallback: boolean;
+  hasConvId: boolean;
+  updatedAt: number;
+  rootsRevision: number;
+}
+
+export interface MonitorStateInfo {
+  stepsSignature: string;
+  docSignature: string;
+  watcherActive: boolean;
+  checkedAt: number;
+}
+
+export interface UiPrefs {
+  layoutMode: 'auto' | 'tabs' | 'split';
+}
+
+export interface DocRef {
+  id: string;
+  title: string;
+  path: string;
+  category: DocCategory;
+  stepIds: number[];
+  segmentId: string | null;
+  scope: 'step' | 'segment' | 'notes' | 'registry';
+}
+
+export interface SegmentSummary {
+  id: string;
+  stepId: number;
+  folder: string | null;
+  title: string;
+  status: SegmentStatus;
+  statusLabel: string;
+  summary: string;
+  promotedTo: string;
+  readmePath: string | null;
+  planDoc: string | null;
+  guideDoc: string | null;
+  taskCount: number;
+  docCount: number;
+}
+
+export interface SegmentTask {
+  id: string;
+  plan: string;
+  result: string;
+  docPath: string | null;
+  docLabel: string;
+}
+
+export interface SegmentDetail {
+  id: string;
+  stepId: number;
+  folder: string | null;
+  title: string;
+  status: SegmentStatus;
+  statusLabel: string;
+  summary: string;
+  resultSummary: string;
+  promotedTo: string;
+  readmePath: string | null;
+  planDoc: string | null;
+  guideDoc: string | null;
+  tasks: SegmentTask[];
+  docs: DocRef[];
+}
+
+export interface StepCounts {
+  total: number;
+  completed: number;
+  in_progress: number;
+  planned: number;
+  partial: number;
+  deferred: number;
+  promoted: number;
+}
+
+export interface StepOverview {
+  id: number;
+  folder: string;
+  title: string;
+  milestone: string;
+  status: StepStatus;
+  statusLabel: string;
+  summary: string;
+  updatedAt: string;
+  readmePath: string;
+  counts: StepCounts;
+  docCounts: {
+    plan: number;
+    design: number;
+    research: number;
+    report: number;
+    total: number;
+  };
+  segments: SegmentSummary[];
+}
+
+export interface StepDetail {
+  id: number;
+  folder: string;
+  title: string;
+  milestone: string;
+  status: StepStatus;
+  statusLabel: string;
+  summary: string;
+  updatedAt: string;
+  readmePath: string;
+  planProse: string;
+  resultProse: string;
+  counts: StepCounts;
+  segments: SegmentDetail[];
+  docs: DocRef[];
+}
+
+export interface NextFocusInfo {
+  stepId: number;
+  stepTitle: string;
+  segmentId: string;
+  segmentTitle: string;
+  status: SegmentStatus;
+  statusLabel: string;
+  summary: string;
+  planDoc: string | null;
+  readmeDoc: string | null;
+}
+
+export interface GlobalStats {
+  totalSteps: number;
+  completedSteps: number;
+  inProgressSteps: number;
+  plannedSteps: number;
+  totalSegments: number;
+  completedSegments: number;
+  inProgressSegments: number;
+  plannedSegments: number;
+  partialSegments: number;
+  otherSegments: number;
+  openFixes: number;
+  partialFixes: number;
+  closedFixes: number;
+  totalFixes: number;
+  totalExtensions: number;
+  totalDesignDocs: number;
+  totalResearchDocs: number;
+  nextFocus: NextFocusInfo | null;
+}
+
+export interface RoadmapMeta {
+  project: string;
+  title: string;
+  subtitle: string;
+  updatedAt: string;
+  currentStep: number | null;
+  nextSegment: string;
+  roadmapDoc: string | null;
+  archiveDoc: string | null;
+  researchIndexDoc: string | null;
+  currentPositionMd: string;
+}
+
+export interface FixLocation {
+  text: string;
+  resolvedPath: string | null;
+}
+
+export interface FixLink {
+  label: string;
+  path: string;
+}
+
+export interface FixItem {
+  id: string;
+  priority: string;
+  category: string;
+  status: FixStatus;
+  statusLabel: string;
+  title: string;
+  description: string;
+  locations: FixLocation[];
+  resolution: string;
+  links: FixLink[];
+}
+
+export interface FixArchive {
+  id: string;
+  title: string;
+  folder: string;
+  docPath: string | null;
+  status: string;
+  date: string;
+}
+
+export interface FixesLedger {
+  title: string;
+  subtitle: string;
+  updatedAt: string;
+  ledgerPath: string;
+  readmePath: string | null;
+  counts: {
+    open: number;
+    in_progress: number;
+    partial: number;
+    closed: number;
+    total: number;
+  };
+  items: FixItem[];
+  archives: FixArchive[];
+  relatedDocs: { title: string; path: string; category: string }[];
+  hasBatchArchive: boolean;
+}
+
+export interface ExtensionItem {
+  id: string;
+  num: number;
+  groupId: string;
+  groupTitle: string;
+  title: string;
+  status: ExtensionStatus;
+  statusLabel: string;
+  relationText: string;
+  deps: string[];
+  pain: string;
+  goal: string;
+  when: string;
+  boundaries: string;
+  docs: { title: string; path: string }[];
+}
+
+export interface ExtensionGroup {
+  id: string;
+  title: string;
+  description: string;
+  items: ExtensionItem[];
+}
+
+export interface PromotedHistoryEntry {
+  ids: string[];
+  title: string;
+  target: string;
+  step?: number;
+}
+
+export interface ExtensionsLedger {
+  title: string;
+  subtitle: string;
+  updatedAt: string;
+  nextId: number | null;
+  ledgerPath: string;
+  readmePath: string | null;
+  groups: ExtensionGroup[];
+  promotedHistory: PromotedHistoryEntry[];
+  counts: {
+    total: number;
+    byStatus: Record<string, number>;
+  };
+}
+
+export interface StepsWorkspaceData {
+  found: boolean;
+  rootPath: string;
+  stepsRootRel: string | null;
+  stepsRootAbs: string | null;
+  watchDirs: string[];
+  roadmap: RoadmapMeta | null;
+  stats: GlobalStats | null;
+  steps: StepOverview[];
+  fixes: FixesLedger | null;
+  extensions: ExtensionsLedger | null;
+  docsHub: {
+    items: DocRef[];
+  };
+}
+
+export interface InitialPayload {
+  activeRoot: string;
+  resolution: WorkspaceResolutionInfo;
+  monitorState: MonitorStateInfo;
+  workspaces: WorkspaceEntry[];
+  uiPrefs: UiPrefs;
+  scanRoots: string[];
+  suggestedScanDir: string;
+  initialTab?: PrimaryTab;
+  initialStepId?: number | null;
+  initialSegmentId?: string | null;
+  initialDocPath?: string | null;
+  initialFilter?: 'all' | StepStatus;
+  workspace: StepsWorkspaceData;
+}
+
+export interface DocReadResult {
+  relPath: string;
+  absPath: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  truncated: boolean;
+  hasFrontmatter: boolean;
+  frontmatter: Record<string, unknown>;
+  body: string;
+  raw: string;
+  toc: { depth: number; text: string; slug: string }[];
+}

@@ -1,0 +1,12 @@
+{
+  "name": "agy-steps",
+  "displayName": "Agy Steps",
+  "version": "0.1.0",
+  "description": "Local interactive development roadmap & steps workbench for Antigravity: visualize completed, active, and planned steps/segments, track bug fixes and external feature backlogs, and read each step's design plans and research notes in the side pane.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开开发步骤面板查看当前项目进度和下一步计划",
+    "在开发步骤面板中查看待修复清单和外置拓展需求",
+    "查看步骤 14 和步骤 15 的设计计划与技术调研"
+  ]
+}
