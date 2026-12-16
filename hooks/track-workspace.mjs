@@ -55,6 +55,26 @@ async function main() {
   const workspacePath = workspacePaths[0] || cwd;
   const artifactDir =
     typeof payload.artifactDirectoryPath === 'string' ? payload.artifactDirectoryPath.trim() : '';
+  const hookEventName =
+    typeof payload.hookEventName === 'string' ? payload.hookEventName.trim() : '';
+  const rawUserInput =
+    typeof payload.lastUserInput === 'string' ? payload.lastUserInput.trim() : '';
+  const lastUserInput = rawUserInput.length > 240 ? rawUserInput.slice(0, 240) : rawUserInput;
+
+  const detectSegmentId = (text) => {
+    const s = String(text || '').trim();
+    if (!s) return '';
+    const patterns = [
+      /\/plan-execute\s+(\d+\.\d+)\b/i,
+      /\bplan[\s_-]+execute\s+(\d+\.\d+)\b/i,
+      /(?:施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)\b/i,
+    ];
+    for (const re of patterns) {
+      const m = s.match(re);
+      if (m && m[1]) return m[1];
+    }
+    return '';
+  };
 
   if (workspacePath) {
     const now = Date.now();
@@ -96,10 +116,30 @@ async function main() {
 
     map.latest = record;
     if (conversationId) {
+      const prev = map.byConversation[conversationId] || {};
+      const effectiveProjectId = projectId || prev.projectId || undefined;
+      const firstUserInput = prev.firstUserInput || lastUserInput || '';
+      const effectiveLastInput = lastUserInput || prev.lastUserInput || '';
+      const detectedSegmentId =
+        prev.detectedSegmentId ||
+        detectSegmentId(firstUserInput) ||
+        detectSegmentId(effectiveLastInput) ||
+        '';
+      let runHint = prev.runHint || 'idle';
+      if (hookEventName === 'PreInvocation') runHint = 'running';
+      else if (hookEventName === 'Stop') runHint = 'idle';
+      else if (hookEventName === 'SessionStart') runHint = lastUserInput ? 'running' : 'idle';
+
       map.byConversation[conversationId] = {
-        projectId: projectId || undefined,
+        projectId: effectiveProjectId,
         workspacePath: record.workspacePath,
         workspacePaths: record.workspacePaths,
+        firstUserInput: firstUserInput || undefined,
+        lastUserInput: effectiveLastInput || undefined,
+        detectedSegmentId: detectedSegmentId || undefined,
+        lastHookEvent: hookEventName || prev.lastHookEvent || undefined,
+        runHint,
+        createdAt: typeof prev.createdAt === 'number' ? prev.createdAt : now,
         updatedAt: now,
       };
     }

@@ -25,6 +25,14 @@ import {
   scanSubfolders,
 } from './steps-engine.mjs';
 import { StepsMonitor } from './steps-monitor.mjs';
+import {
+  ConversationServiceClient,
+  SegmentSessionStore,
+  buildConstructionPrompt,
+  buildSegmentSessionTags,
+  buildSegmentSessionTitle,
+  resolveWorkspaceSessions,
+} from './session-store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,10 +50,48 @@ const resolvedDataDir = dataDir
   ? path.resolve(dataDir)
   : path.join(os.homedir(), '.gemini', 'config', 'agy-steps-data');
 const stateStore = new StateStore(resolvedDataDir);
+const sessionStore = new SegmentSessionStore(resolvedDataDir);
+const convClient = new ConversationServiceClient();
 const stepsMonitor = new StepsMonitor();
 const transcriptInferenceCache = new Map();
 const convProjectIdCache = new Map();
+const workspaceSegmentsCache = new Map();
 let rootsRevision = 0;
+
+function cacheWorkspaceSegments(rootPath, stepsSignature, wsData) {
+  if (!rootPath || !wsData?.found) return;
+  const key = normalizePathKey(rootPath);
+  workspaceSegmentsCache.set(key, {
+    signature: stepsSignature || '',
+    found: true,
+    steps: (wsData.steps || []).map((s) => ({
+      id: s.id,
+      title: s.title,
+      segments: (s.segments || []).map((g) => ({
+        id: g.id,
+        title: g.title,
+        status: g.status,
+      })),
+    })),
+  });
+  if (workspaceSegmentsCache.size > 16) {
+    const oldest = workspaceSegmentsCache.keys().next().value;
+    if (oldest) workspaceSegmentsCache.delete(oldest);
+  }
+}
+
+async function getLightweightWorkspaceForSessions(rootPath, stepsSignature) {
+  const key = normalizePathKey(rootPath);
+  const cached = workspaceSegmentsCache.get(key);
+  if (cached && (!stepsSignature || cached.signature === stepsSignature)) {
+    return cached;
+  }
+  const full = await loadStepsWorkspace(rootPath);
+  if (full.found) {
+    cacheWorkspaceSegments(rootPath, stepsSignature, full);
+  }
+  return full;
+}
 
 const PROJECT_ROOT_MARKERS = [
   '.agents',
@@ -546,6 +592,8 @@ async function resolveDefaultWorkspace(explicitRootPath, extra, opts = {}) {
     activeRoot,
     workspaces,
     state: latestState,
+    convMeta,
+    convMap,
     resolution: {
       source,
       isFallback: source.endsWith('_fallback') || source === 'none',
@@ -554,6 +602,41 @@ async function resolveDefaultWorkspace(explicitRootPath, extra, opts = {}) {
       rootsRevision,
     },
   };
+}
+
+async function resolveCurrentConversationWorkspace(convMeta, convMap) {
+  if (convMeta?.directPath) {
+    const valid = await resolveDirectory(convMeta.directPath);
+    if (valid) return valid;
+  }
+  const tracked = await lookupTrackedWorkspace(convMeta || {}, convMap);
+  if (tracked?.workspacePath) {
+    const valid = await resolveDirectory(tracked.workspacePath);
+    if (valid) return valid;
+  }
+  return '';
+}
+
+async function buildSessionContextForWorkspace(
+  rootPath,
+  workspaceData,
+  extra,
+  { convMeta: preConvMeta, convMap: preConvMap, forceRefresh = false, includeProjectConversations = false } = {},
+) {
+  const convMeta = preConvMeta || extractConversationMeta(extra);
+  const convMap = preConvMap || (await readConvWorkspaceMap());
+  const currentConvWorkspace = await resolveCurrentConversationWorkspace(convMeta, convMap);
+  return resolveWorkspaceSessions({
+    rootPath,
+    workspaceData,
+    convMeta,
+    convMap,
+    currentConvWorkspace,
+    sessionStore,
+    convClient,
+    forceRefresh,
+    includeProjectConversations,
+  });
 }
 
 function appResult(data, textSummary) {
@@ -667,13 +750,17 @@ registerAppTool(
   },
   async (args = {}, extra) => {
     try {
-      const { activeRoot, workspaces, state, resolution } = await resolveDefaultWorkspace(
-        args?.rootPath,
-        extra,
-      );
+      const { activeRoot, workspaces, state, resolution, convMeta, convMap } =
+        await resolveDefaultWorkspace(args?.rootPath, extra);
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
+      cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
+      const { sessionContext } = await buildSessionContextForWorkspace(activeRoot, data, extra, {
+        convMeta,
+        convMap,
+      });
 
+      const boundSessionCount = Object.keys(sessionContext.sessionsBySegment || {}).length;
       const summary = data.found
         ? [
             `已打开开发步骤面板：${data.roadmap.project}（${activeRoot}）`,
@@ -681,6 +768,7 @@ registerAppTool(
             data.stats.nextFocus
               ? `下一推进段：${data.stats.nextFocus.segmentId} ${data.stats.nextFocus.segmentTitle}`
               : '',
+            boundSessionCount > 0 ? `已关联施工会话：${boundSessionCount} 个分段` : '',
             `待修复清单：${data.stats.openFixes} 项未修复（${data.stats.partialFixes} 部分闭环，${data.stats.closedFixes} 已关闭）`,
             `外置拓展需求：${data.stats.totalExtensions} 项 ｜ 设计与调研文档：${data.docsHub.items.length} 篇`,
           ]
@@ -693,6 +781,7 @@ registerAppTool(
           activeRoot,
           resolution,
           monitorState,
+          sessionContext,
           workspaces,
           uiPrefs: state.uiPrefs,
           scanRoots: state.scanRoots,
@@ -731,14 +820,19 @@ server.registerTool(
   },
   async ({ hostContextPath, watchRootPath, watchDocPath, forceCheck } = {}, extra) => {
     try {
-      const { activeRoot, resolution } = await resolveDefaultWorkspace(undefined, extra, {
-        hostContextPath: hostContextPath || '',
-        recordState: false,
-        includeWorkspaceList: false,
-      });
+      const { activeRoot, resolution, convMeta, convMap } = await resolveDefaultWorkspace(
+        undefined,
+        extra,
+        {
+          hostContextPath: hostContextPath || '',
+          recordState: false,
+          includeWorkspaceList: false,
+        },
+      );
 
       const targetRoot = (watchRootPath && (await resolveDirectory(watchRootPath))) || activeRoot;
       let monitorState = null;
+      let sessionContext = null;
       if (targetRoot) {
         const found = await discoverStepsRoot(targetRoot);
         const watchDirs = [];
@@ -753,9 +847,21 @@ server.registerTool(
           forceCheck: Boolean(forceCheck),
           watchDocPath: absWatchDoc,
         });
+        if (found?.absPath) {
+          const lightWs = await getLightweightWorkspaceForSessions(
+            targetRoot,
+            monitorState.stepsSignature,
+          );
+          const resolved = await buildSessionContextForWorkspace(targetRoot, lightWs, extra, {
+            convMeta,
+            convMap,
+            forceRefresh: Boolean(forceCheck),
+          });
+          sessionContext = resolved.sessionContext;
+        }
       }
 
-      return appResult({ activeRoot, resolution, monitorState });
+      return appResult({ activeRoot, resolution, monitorState, sessionContext });
     } catch (err) {
       return appError(err);
     }
@@ -776,22 +882,26 @@ server.registerTool(
   async ({ rootPath, hostContextPath, lightweight } = {}, extra) => {
     try {
       const isLight = Boolean(lightweight);
-      const { activeRoot, workspaces, state, resolution } = await resolveDefaultWorkspace(
-        rootPath,
-        extra,
-        {
+      const { activeRoot, workspaces, state, resolution, convMeta, convMap } =
+        await resolveDefaultWorkspace(rootPath, extra, {
           hostContextPath: hostContextPath || '',
           recordState: !isLight,
           includeWorkspaceList: !isLight,
-        },
-      );
+        });
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
+      cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
+      const { sessionContext } = await buildSessionContextForWorkspace(activeRoot, data, extra, {
+        convMeta,
+        convMap,
+        forceRefresh: !isLight,
+      });
 
       return appResult({
         activeRoot,
         resolution,
         monitorState,
+        sessionContext,
         ...(isLight ? {} : { workspaces }),
         uiPrefs: state.uiPrefs,
         scanRoots: state.scanRoots,
@@ -929,6 +1039,255 @@ server.registerTool(
     try {
       const state = await stateStore.updateUiPrefs(patch);
       return appResult({ uiPrefs: state.uiPrefs });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_get_sessions',
+  {
+    description:
+      'Fetch live 1:1 segment-to-conversation bindings and recent project conversations for manual binding.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      forceRefresh: z.boolean().optional(),
+      includeProjectConversations: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, forceRefresh, includeProjectConversations }, extra) => {
+    try {
+      const resolved = await resolveDirectory(rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${rootPath}`));
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const result = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: Boolean(forceRefresh),
+        includeProjectConversations: includeProjectConversations !== false,
+      });
+      return appResult(result);
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_bind_segment_session',
+  {
+    description:
+      'Bind a construction segment 1:1 to a conversation ID and optionally rename/tag the conversation.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      segmentId: z.string(),
+      stepId: z.number().int().optional(),
+      segmentTitle: z.string().optional(),
+      conversationId: z.string(),
+      source: z.enum(['launched', 'manual']).optional(),
+      renameTitle: z.boolean().optional(),
+      previousConversationId: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (
+    {
+      rootPath,
+      segmentId,
+      stepId,
+      segmentTitle,
+      conversationId,
+      source = 'manual',
+      renameTitle = false,
+      previousConversationId = '',
+    },
+    extra,
+  ) => {
+    try {
+      const resolved = await resolveDirectory(rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${rootPath}`));
+
+      const desiredTitle = buildSegmentSessionTitle(segmentId, segmentTitle || '');
+      const desiredTags = buildSegmentSessionTags(segmentId);
+      let finalTitle = '';
+      let renamed = false;
+
+      if (convClient.isAvailable()) {
+        const existing = await convClient.getConversation(conversationId, { forceRefresh: true });
+        const existingTitle = existing.ok ? existing.conversation?.title || '' : '';
+        const existingTags = existing.ok ? existing.conversation?.annotationTags || [] : [];
+        const mergedTags = Array.from(new Set([...existingTags, ...desiredTags]));
+        const annotations = { tags: mergedTags };
+        if (renameTitle || !existingTitle) {
+          annotations.title = desiredTitle;
+        }
+        const upd = await convClient.updateConversation(conversationId, annotations);
+        if (upd.ok) {
+          renamed = Boolean(annotations.title);
+          finalTitle = upd.conversation?.title || annotations.title || existingTitle;
+        } else {
+          finalTitle = existingTitle;
+        }
+      }
+
+      if (previousConversationId && previousConversationId !== conversationId) {
+        await sessionStore.unbindSegment(resolved, segmentId, {
+          dismissConversationId: previousConversationId,
+        });
+      }
+
+      const { binding, reassignedFromSegmentId } = await sessionStore.bindSegment(resolved, {
+        segmentId,
+        stepId,
+        segmentTitle: segmentTitle || '',
+        conversationId,
+        title: finalTitle || (renameTitle ? desiredTitle : ''),
+        source,
+      });
+
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const { sessionContext, projectConversations } = await buildSessionContextForWorkspace(
+        resolved,
+        wsData,
+        extra,
+        { forceRefresh: true, includeProjectConversations: true },
+      );
+
+      return appResult({
+        binding,
+        reassignedFromSegmentId,
+        renamed,
+        sessionContext,
+        projectConversations,
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_unbind_segment_session',
+  {
+    description: 'Unbind a segment from its associated conversation and suppress auto-rebinding for it.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      segmentId: z.string(),
+      conversationId: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, segmentId, conversationId }, extra) => {
+    try {
+      const resolved = await resolveDirectory(rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${rootPath}`));
+
+      const { removed } = await sessionStore.unbindSegment(resolved, segmentId, {
+        dismissConversationId: conversationId || '',
+      });
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const { sessionContext, projectConversations } = await buildSessionContextForWorkspace(
+        resolved,
+        wsData,
+        extra,
+        { forceRefresh: true, includeProjectConversations: true },
+      );
+      return appResult({ removed, sessionContext, projectConversations });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_launch_segment_session',
+  {
+    description:
+      'Create a dedicated conversation for a segment via Antigravity ConversationService and bind it 1:1 (fallback for cross-workspace or hosts without target=new sendMessage).',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      segmentId: z.string(),
+      stepId: z.number().int(),
+      stepTitle: z.string().optional(),
+      segmentTitle: z.string().optional(),
+      planDoc: z.string().nullable().optional(),
+      readmePath: z.string().nullable().optional(),
+      summary: z.string().optional(),
+      prompt: z.string().optional(),
+      previousConversationId: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args, extra) => {
+    try {
+      const resolved = await resolveDirectory(args.rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${args.rootPath}`));
+      if (!convClient.isAvailable()) {
+        return appError(new Error('当前环境未暴露 Antigravity ConversationService，无法在服务端创建会话'));
+      }
+
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const pre = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: false,
+      });
+      const targetProjectId = pre.sessionContext.targetProjectId;
+      if (!targetProjectId) {
+        return appError(
+          new Error('尚未识别该工作区对应的 Antigravity 项目 ID，请先在对应工程下打开一次会话后再试'),
+        );
+      }
+
+      const title = buildSegmentSessionTitle(args.segmentId, args.segmentTitle || '');
+      const tags = buildSegmentSessionTags(args.segmentId);
+      const promptText =
+        (args.prompt && args.prompt.trim()) ||
+        buildConstructionPrompt({
+          segmentId: args.segmentId,
+          segmentTitle: args.segmentTitle || '',
+          stepId: args.stepId,
+          stepTitle: args.stepTitle || '',
+          planDoc: args.planDoc || null,
+          readmePath: args.readmePath || null,
+          summary: args.summary || '',
+        });
+
+      const created = await convClient.createConversation({
+        projectId: targetProjectId,
+        title,
+        tags,
+        promptText,
+      });
+      if (!created.ok || !created.conversation?.id) {
+        return appError(new Error(created.error || '创建施工会话失败'));
+      }
+
+      if (args.previousConversationId && args.previousConversationId !== created.conversation.id) {
+        await sessionStore.unbindSegment(resolved, args.segmentId, {
+          dismissConversationId: args.previousConversationId,
+        });
+      }
+
+      const { binding } = await sessionStore.bindSegment(resolved, {
+        segmentId: args.segmentId,
+        stepId: args.stepId,
+        segmentTitle: args.segmentTitle || '',
+        conversationId: created.conversation.id,
+        title: created.conversation.title || title,
+        source: 'launched',
+      });
+
+      const after = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: true,
+        includeProjectConversations: true,
+      });
+
+      return appResult({
+        conversationId: created.conversation.id,
+        title: created.conversation.title || title,
+        binding,
+        sessionContext: after.sessionContext,
+        projectConversations: after.projectConversations,
+      });
     } catch (err) {
       return appError(err);
     }

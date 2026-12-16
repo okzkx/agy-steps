@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
 import { loadStepDetail, loadStepsWorkspace, readLocalAsset, readWorkspaceDoc } from './steps-engine.mjs';
+import {
+  SegmentSessionStore,
+  buildConstructionPrompt,
+  buildSegmentSessionTags,
+  buildSegmentSessionTitle,
+  extractSegmentIdFromTags,
+  extractSegmentIdFromText,
+  resolveWorkspaceSessions,
+} from './session-store.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -108,11 +120,208 @@ async function testEngineDirect() {
   );
 }
 
+async function testSessionStoreAndAutoDiscovery() {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-sess-test-'));
+  try {
+    // 1. Prompt, title, tags, and segment extraction
+    const prompt = buildConstructionPrompt({
+      segmentId: '13.12',
+      segmentTitle: '清理与架构整理',
+      stepId: 13,
+      stepTitle: '全项目分模块重构',
+      planDoc: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md',
+      readmePath: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md',
+      summary: '整理遗留模块边界',
+    });
+    assert.ok(prompt.startsWith('/plan-execute 13.12\n'));
+    assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
+    assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
+    assert.equal(buildSegmentSessionTitle('13.12', '清理'), '施工 13.12 · 清理');
+    assert.deepEqual(buildSegmentSessionTags('13.12'), ['agy-steps', 'seg:13.12']);
+
+    const validIds = new Set(['13.11', '13.12', '13.13']);
+    assert.equal(extractSegmentIdFromText('/plan-execute 13.12', validIds)?.segmentId, '13.12');
+    assert.equal(extractSegmentIdFromText('Plan Execute 13.12', validIds)?.segmentId, '13.12');
+    assert.equal(extractSegmentIdFromText('施工 13.13 · 验收', validIds)?.segmentId, '13.13');
+    assert.equal(extractSegmentIdFromText('Antigravity 2.41 release', validIds), null);
+    assert.equal(extractSegmentIdFromTags(['agy-steps', 'seg:13.11'], validIds)?.segmentId, '13.11');
+
+    // 2. Strict 1:1 persistence & dismissal rules
+    const store = new SegmentSessionStore(tmpDir);
+    await store.bindSegment(BEVY_ROOT, {
+      segmentId: '13.11',
+      stepId: 13,
+      segmentTitle: '测试段A',
+      conversationId: 'conv-alpha',
+      title: '施工 13.11 · 测试段A',
+      source: 'launched',
+    });
+    const reassign = await store.bindSegment(BEVY_ROOT, {
+      segmentId: '13.13',
+      stepId: 13,
+      segmentTitle: '测试段B',
+      conversationId: 'conv-alpha',
+      title: '施工 13.13 · 测试段B',
+      source: 'manual',
+    });
+    assert.equal(reassign.reassignedFromSegmentId, '13.11', '1:1 bind must move conv-alpha off 13.11');
+    let entry = await store.getWorkspaceEntry(BEVY_ROOT);
+    assert.equal(entry.bindings['13.11'], undefined);
+    assert.equal(entry.bindings['13.13']?.conversationId, 'conv-alpha');
+
+    await store.unbindSegment(BEVY_ROOT, '13.13', { dismissConversationId: 'conv-alpha' });
+    entry = await store.getWorkspaceEntry(BEVY_ROOT);
+    assert.equal(entry.bindings['13.13'], undefined);
+    assert.ok(entry.dismissedAuto['13.13']?.includes('conv-alpha'));
+
+    // 3. Auto-discovery with mocked ConversationService client
+    const mockConvClient = {
+      isAvailable: () => true,
+      async getConversation(id) {
+        if (id === 'conv-live-1312') {
+          return {
+            ok: true,
+            missing: false,
+            conversation: {
+              id: 'conv-live-1312',
+              projectId: 'proj-bevy',
+              title: 'Plan Execute 13.12',
+              summary: '/plan-execute 13.12',
+              metadataTags: [],
+              annotationTags: [],
+              runState: 'running',
+              archived: false,
+              createdAt: 1700000000000,
+              updatedAt: 1700000500000,
+            },
+          };
+        }
+        return { ok: false, missing: true };
+      },
+      async listConversations() {
+        return {
+          ok: true,
+          conversations: [
+            {
+              id: 'conv-live-1312',
+              projectId: 'proj-bevy',
+              title: 'Plan Execute 13.12',
+              summary: '/plan-execute 13.12',
+              metadataTags: [],
+              annotationTags: [],
+              runState: 'running',
+              archived: false,
+              createdAt: 1700000000000,
+              updatedAt: 1700000500000,
+            },
+            {
+              id: 'conv-alpha',
+              projectId: 'proj-bevy',
+              title: '施工 13.13 · 测试段B',
+              summary: '/plan-execute 13.13',
+              metadataTags: [],
+              annotationTags: ['seg:13.13'],
+              runState: 'idle',
+              archived: false,
+              createdAt: 1700000000000,
+              updatedAt: 1700000100000,
+            },
+          ],
+        };
+      },
+    };
+
+    const wsData = {
+      found: true,
+      steps: [
+        {
+          id: 13,
+          title: '全项目分模块重构',
+          segments: [
+            { id: '13.11', title: '段11', status: 'completed' },
+            { id: '13.12', title: '段12', status: 'in_progress' },
+            { id: '13.13', title: '段13', status: 'planned' },
+          ],
+        },
+      ],
+    };
+
+    const resolved = await resolveWorkspaceSessions({
+      rootPath: BEVY_ROOT,
+      workspaceData: wsData,
+      convMeta: { conversationId: 'conv-live-1312', projectId: 'proj-bevy' },
+      convMap: { latest: null, byConversation: {}, byProjectId: {} },
+      currentConvWorkspace: BEVY_ROOT,
+      sessionStore: store,
+      convClient: mockConvClient,
+      includeProjectConversations: true,
+    });
+
+    assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.conversationId, 'conv-live-1312');
+    assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.source, 'auto');
+    assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.runState, 'running');
+    assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.isCurrentConversation, true);
+    assert.equal(resolved.sessionContext.currentBoundSegment?.segmentId, '13.12');
+    assert.equal(
+      resolved.sessionContext.sessionsBySegment['13.13'],
+      undefined,
+      'Dismissed auto conversation must not re-bind automatically',
+    );
+    assert.equal(resolved.projectConversations.length, 2);
+
+    // 4. Hook script tracking verification (PreInvocation -> Stop)
+    const runHook = (payloadObj) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [path.join(PLUGIN_ROOT, 'hooks', 'track-workspace.mjs')], {
+          env: { ...process.env, PLUGIN_DATA: tmpDir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let out = '';
+        child.stdout.on('data', (d) => {
+          out += d.toString();
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) reject(new Error(`hook exited with ${code}`));
+          else resolve(out);
+        });
+        child.stdin.write(JSON.stringify(payloadObj));
+        child.stdin.end();
+      });
+
+    await runHook({
+      hookEventName: 'PreInvocation',
+      invocationNum: 0,
+      conversationId: 'hook-conv-1',
+      workspacePaths: [BEVY_ROOT],
+      lastUserInput: '/plan-execute 13.12',
+    });
+    let convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
+    assert.equal(convMapJson.byConversation['hook-conv-1']?.detectedSegmentId, '13.12');
+    assert.equal(convMapJson.byConversation['hook-conv-1']?.runHint, 'running');
+
+    await runHook({
+      hookEventName: 'Stop',
+      conversationId: 'hook-conv-1',
+      workspacePaths: [BEVY_ROOT],
+      lastUserInput: '继续验收',
+    });
+    convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
+    assert.equal(convMapJson.byConversation['hook-conv-1']?.detectedSegmentId, '13.12');
+    assert.equal(convMapJson.byConversation['hook-conv-1']?.runHint, 'idle');
+
+    console.log('[sessions] OK — prompt, 1:1 store, auto-discovery, dismissal, and hook tracking verified');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function testMcpServerRoundtrip() {
+  const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-mcp-test-'));
   const client = new Client({ name: 'agy-steps-smoke', version: '0.1.0' });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [path.join(PLUGIN_ROOT, 'server', 'index.mjs')],
+    args: [path.join(PLUGIN_ROOT, 'server', 'index.mjs'), `--data_dir=${tmpDataDir}`],
   });
 
   await client.connect(transport);
@@ -122,6 +331,10 @@ async function testMcpServerRoundtrip() {
     assert.ok(names.includes('open_steps_view'), 'open_steps_view tool must exist');
     assert.ok(names.includes('steps_load_workspace'), 'steps_load_workspace tool must exist');
     assert.ok(names.includes('steps_read_doc'), 'steps_read_doc tool must exist');
+    assert.ok(names.includes('steps_get_sessions'), 'steps_get_sessions tool must exist');
+    assert.ok(names.includes('steps_bind_segment_session'), 'steps_bind_segment_session tool must exist');
+    assert.ok(names.includes('steps_unbind_segment_session'), 'steps_unbind_segment_session tool must exist');
+    assert.ok(names.includes('steps_launch_segment_session'), 'steps_launch_segment_session tool must exist');
 
     const resources = await client.listResources();
     assert.ok(
@@ -136,6 +349,7 @@ async function testMcpServerRoundtrip() {
     assert.notEqual(res.isError, true, 'open_steps_view should succeed');
     assert.equal(res.structuredContent?.workspace?.found, true);
     assert.equal(res.structuredContent?.workspace?.steps?.length, 15);
+    assert.ok(res.structuredContent?.sessionContext, 'open_steps_view must return sessionContext');
 
     const detailRes = await client.callTool({
       name: 'steps_get_step_detail',
@@ -150,13 +364,55 @@ async function testMcpServerRoundtrip() {
     });
     assert.notEqual(probe.isError, true);
     assert.ok(probe.structuredContent?.monitorState?.stepsSignature);
+    assert.ok(probe.structuredContent?.sessionContext?.sessionsSignature);
 
-    console.log('[mcp] OK — tools, UI resource, open_steps_view, and steps_resolve_active verified');
+    // Bind & unbind segment session roundtrip
+    const bindRes = await client.callTool({
+      name: 'steps_bind_segment_session',
+      arguments: {
+        rootPath: BEVY_ROOT,
+        segmentId: '13.12',
+        stepId: 13,
+        segmentTitle: '测试绑定',
+        conversationId: 'test-conv-1312',
+        source: 'manual',
+      },
+    });
+    assert.notEqual(bindRes.isError, true, 'steps_bind_segment_session should succeed');
+    assert.equal(
+      bindRes.structuredContent?.sessionContext?.sessionsBySegment?.['13.12']?.conversationId,
+      'test-conv-1312',
+    );
+
+    const getRes = await client.callTool({
+      name: 'steps_get_sessions',
+      arguments: { rootPath: BEVY_ROOT, includeProjectConversations: true },
+    });
+    assert.notEqual(getRes.isError, true);
+    assert.equal(
+      getRes.structuredContent?.sessionContext?.sessionsBySegment?.['13.12']?.conversationId,
+      'test-conv-1312',
+    );
+
+    const unbindRes = await client.callTool({
+      name: 'steps_unbind_segment_session',
+      arguments: {
+        rootPath: BEVY_ROOT,
+        segmentId: '13.12',
+        conversationId: 'test-conv-1312',
+      },
+    });
+    assert.notEqual(unbindRes.isError, true, 'steps_unbind_segment_session should succeed');
+    assert.equal(unbindRes.structuredContent?.sessionContext?.sessionsBySegment?.['13.12'], undefined);
+
+    console.log('[mcp] OK — tools, UI resource, open_steps_view, steps_resolve_active, and segment sessions verified');
   } finally {
     await client.close();
+    await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
 await testEngineDirect();
+await testSessionStoreAndAutoDiscovery();
 await testMcpServerRoundtrip();
 console.log('ALL SMOKE TESTS PASSED');
