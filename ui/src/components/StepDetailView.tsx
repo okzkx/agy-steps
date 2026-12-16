@@ -755,6 +755,22 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                           .map((c) => `${c.shortSha} ${c.subject}`)
                           .join('\n')}\n点击展开/收起完整 Git 提交正文`
                       : '';
+                    const showUncommittedChip = Boolean(
+                      !primaryCommit && isGitRepo && segGit?.branchName && !segGit?.merged,
+                    );
+                    const trimmedDocLabel = (t.docLabel || '').trim();
+                    const isGenericDocLabel =
+                      !trimmedDocLabel ||
+                      /^(?:待施工|见提交|见\s*commit|[-—–]+)$/i.test(trimmedDocLabel);
+                    const showPendingTag =
+                      !t.docPath &&
+                      !primaryCommit &&
+                      !showUncommittedChip &&
+                      !(isGenericDocLabel && (hasDocResult || seg.status === 'completed'));
+                    const pendingTagText =
+                      trimmedDocLabel && !/^[-—–]+$/.test(trimmedDocLabel)
+                        ? trimmedDocLabel
+                        : '待施工';
 
                     return (
                       <div
@@ -797,9 +813,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                                 )}
                               </button>
                             ) : (
-                              isGitRepo &&
-                              Boolean(segGit?.branchName) &&
-                              !segGit?.merged && (
+                              showUncommittedChip && (
                                 <span
                                   className="task-commit-chip is-uncommitted"
                                   title={`规范要求每小步独立验收后单笔提交：type(${t.id}): 摘要（正文写施工结果）`}
@@ -816,8 +830,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                               >
                                 {t.docLabel || '记录'}
                               </button>
-                            ) : !primaryCommit ? (
-                              <span className="task-pending-tag">{t.docLabel || '待施工'}</span>
+                            ) : showPendingTag ? (
+                              <span className="task-pending-tag">{pendingTagText}</span>
                             ) : null}
                           </div>
                         </div>
