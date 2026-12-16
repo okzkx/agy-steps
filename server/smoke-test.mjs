@@ -131,6 +131,57 @@ async function testEngineDirect() {
   console.log(
     `[engine] OK — 15 steps, ${data.stats.totalSegments} segments, ${data.fixes.counts.total} fixes (${data.fixes.counts.open} open), ${data.extensions.counts.total} extensions, ${data.docsHub.items.length} design/research docs, payload=${(payloadBytes / 1024).toFixed(1)} KiB`,
   );
+
+  // Synthetic 3-column tasks table (no N.M.K docs/folders; info lives in N.M README + commit message)
+  const synRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-3col-'));
+  try {
+    const segDir = path.join(synRoot, '.agents', 'docs', '开发步骤', '1-示例步骤', '1.1-示例分段');
+    await fs.mkdir(segDir, { recursive: true });
+    await fs.writeFile(
+      path.join(synRoot, '.agents', 'docs', '开发步骤', '学习目标实现步骤.md'),
+      '---\nschema: agy-steps/v1\nkind: roadmap\nproject: syn\ntitle: 测试路线\nupdated_at: "2026-12-16"\ncurrent_step: 1\nnext_segment: "1.1"\n---\n# 测试路线\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(synRoot, '.agents', 'docs', '开发步骤', '1-示例步骤', 'README.md'),
+      '---\nschema: agy-steps/v1\nkind: step\nid: 1\ntitle: 示例步骤\nstatus: in_progress\nstatus_label: 施工中\nsummary: 测试\n---\n# 步骤 1\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(segDir, 'README.md'),
+      [
+        '---',
+        'schema: agy-steps/v1',
+        'kind: segment',
+        'id: "1.1"',
+        'step: 1',
+        'title: 示例分段',
+        'status: completed',
+        'status_label: 收官',
+        'summary: 验证三列表与无小步文件模式',
+        '---',
+        '# 1.1 示例分段',
+        '',
+        '## 任务与记录',
+        '',
+        '| 编号 | 打算做什么 | 结果 |',
+        '|---|---|---|',
+        '| 1.1.1 | 第一小步 | 已完成并单笔提交 |',
+        '| 1.1.2 | 第二小步 | 已验收通过 |',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const synDetail = await loadStepDetail(synRoot, 1);
+    assert.equal(synDetail.segments.length, 1);
+    assert.equal(synDetail.segments[0].tasks.length, 2, '3-column tasks table must parse all rows');
+    assert.equal(synDetail.segments[0].tasks[0].id, '1.1.1');
+    assert.equal(synDetail.segments[0].tasks[0].docPath, null);
+    assert.equal(synDetail.segments[0].tasks[0].docLabel, '');
+    assert.equal(synDetail.segments[0].docs.length, 0, 'No N.M.K files needed');
+  } finally {
+    await fs.rm(synRoot, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function testSessionStoreAndAutoDiscovery() {
@@ -158,7 +209,7 @@ async function testSessionStoreAndAutoDiscovery() {
     );
     assert.ok(prompt.includes('- 13.12.1：拆分双面不透明通道'));
     assert.ok(prompt.includes('type(13.12.K): 摘要'));
-    assert.ok(prompt.includes('不再单独新建 `13.12.K-*.md` 施工结果文档'));
+    assert.ok(prompt.includes('不再为 `13.12.K` 单独新建文档（`13.12.K-*.md`）或子文件夹（`13.12.K-*/`）'));
     assert.ok(prompt.includes('未通过 `/merge-chain` 合入主干前'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
@@ -180,7 +231,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.ok(
       closeout.startsWith('/merge-chain --source goal/13.12 --target main --message "feat(13.12): 双面几何阴影与法线修复"\n'),
     );
-    assert.ok(closeout.includes('无需补写 `13.12.K-*.md` 施工结果文档'));
+    assert.ok(closeout.includes('无需为小步骤补建 `13.12.K` 独立文档或文件夹'));
     assert.ok(closeout.includes('status: completed'));
     assert.ok(closeout.includes('git branch -d goal/13.12'));
 
@@ -389,6 +440,16 @@ async function testGitTraceability() {
     extractTaskIdsFromCommitSubject('docs(13.10): 补齐 13.10.1～13.10.4 施工记录', validSegs),
     [],
     'Segment-level docs range must not falsely match individual N.M.K endpoints',
+  );
+  assert.deepEqual(
+    extractTaskIdsFromCommitSubject('docs: 整理 13.10.1-13.10.4 摘要', validSegs),
+    [],
+    'ASCII hyphen task range must not falsely match individual N.M.K endpoints',
+  );
+  assert.deepEqual(
+    extractTaskIdsFromCommitSubject('docs(13.10): 13.10.1-13.10.4 汇总', validSegs),
+    [],
+    'Segment-scoped ASCII hyphen range must not match leading endpoint',
   );
   assert.deepEqual(extractTaskIdsFromCommitSubject('chore: release v13.12.1', validSegs), []);
 

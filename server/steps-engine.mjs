@@ -363,7 +363,7 @@ export async function discoverStepsRoot(workspaceRoot) {
 // ---------------------------------------------------------------------------
 
 function parseTasksTable(body, segDir, rootPath) {
-  const sec = extractSection(body, '任务与记录');
+  const sec = extractSection(body, '(?:任务与记录|任务与提交|任务清单)');
   if (!sec) return [];
   const tasks = [];
   for (const line of sec.split(/\r?\n/)) {
@@ -373,18 +373,19 @@ function parseTasksTable(body, segDir, rootPath) {
       .split('|')
       .slice(1, -1)
       .map((c) => c.trim());
-    if (cells.length < 4) continue;
+    if (cells.length < 3) continue;
     if (/^[-:\s]+$/.test(cells[0]) || cells[0] === '编号') continue;
     const id = cells[0].replace(/`/g, '').trim();
     if (!id) continue;
-    const links = extractLinksFromText(cells[3], segDir, rootPath);
+    const recCell = cells.length >= 4 ? cells[3] : '';
+    const links = recCell ? extractLinksFromText(recCell, segDir, rootPath) : [];
     const firstLink = links[0] || null;
     tasks.push({
       id,
       plan: stripMdInline(cells[1]),
       result: stripMdInline(cells[2]),
       docPath: firstLink ? firstLink.path : null,
-      docLabel: firstLink ? firstLink.label : stripMdInline(cells[3]),
+      docLabel: firstLink ? firstLink.label : stripMdInline(recCell),
     });
   }
   return tasks;

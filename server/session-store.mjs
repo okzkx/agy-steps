@@ -87,7 +87,7 @@ export function buildConstructionPrompt({
     `1. 本中步骤 ${segId} 对应独立任务分支 \`${branch}\`（若项目有既有分支命名规范则优先遵循，同名分支已存在则直接接续）。`,
   );
   lines.push(
-    `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 立即单笔提交」闭环推进；不再单独新建 \`${segId}.K-*.md\` 施工结果文档，将改动要点、关键落点文件、验收证据与取舍直接写入该笔 Git commit 正文（message body），标题统一使用 \`type(${segId}.K): 摘要\`（如 \`feat(${segId}.1): ...\`），由开发步骤面板直接渲染展示并确保任意小步可配合 \`/merge-chain\` 截断合入。`,
+    `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 立即单笔提交」闭环推进；不再为 \`${segId}.K\` 单独新建文档（\`${segId}.K-*.md\`）或子文件夹（\`${segId}.K-*/\`），小步骤摘要记在段 \`${segId}\` 文档中，改动要点、关键落点文件、验收证据与取舍直接写入该笔 Git commit 正文（message body），标题统一使用 \`type(${segId}.K): 摘要\`（如 \`feat(${segId}.1): ...\`），由开发步骤面板直接渲染展示并确保任意小步可配合 \`/merge-chain\` 截断合入。`,
   );
   lines.push(
     '3. 仅在任务分支完成本地提交，不默认推送、不并回主干；未通过 `/merge-chain` 合入主干前，段/步骤 README 与路线图保持进行中（不提前标完结），待合入主干时再流转为收官。',
@@ -145,7 +145,7 @@ export function buildCloseoutPrompt({
   lines.push('');
   lines.push('收官执行步骤（顺序执行）：');
   lines.push(
-    `1. **流转文档为正式收官状态**：确认当前位于任务分支 \`${sourceBranch}\`，无需补写 \`${segId}.K-*.md\` 施工结果文档（已由各小步提交正文承载），只需同步更新段 README、步骤 README、路线图（含顶部 \`agy-steps/v1\` YAML Frontmatter 的 \`status: completed\` / \`status_label: 收官\` 及路线图 \`next_segment\` 指针）与施工计划头部；若文档有改动则在 \`${sourceBranch}\` 上提交 \`docs(${segId}): 同步段/步骤/路线图收官状态\`（若文档已是收官态且工作区干净，直接跳过本步）。`,
+    `1. **流转文档为正式收官状态**：确认当前位于任务分支 \`${sourceBranch}\`，无需为小步骤补建 \`${segId}.K\` 独立文档或文件夹（小步明细已由各笔 \`${segId}.K\` commit message 承载），只需同步更新段 \`${segId}\` README（含 \`## 结果\` 与 \`## 任务与记录\` 小步结果摘要）、步骤 README、路线图（含顶部 \`agy-steps/v1\` YAML Frontmatter 的 \`status: completed\` / \`status_label: 收官\` 及路线图 \`next_segment\` 指针）与施工计划头部；若文档有改动则在 \`${sourceBranch}\` 上提交 \`docs(${segId}): 同步段/步骤/路线图收官状态\`（若文档已是收官态且工作区干净，直接跳过本步）。`,
   );
   lines.push(
     `2. **执行 \`/merge-chain\` 合入主干**：以 \`${sourceBranch}\` 最新提交为 \`--commit\`，按 \`/merge-chain\` 技能先 \`--dry-run\` 校验，再将整段提交链灯笼合入 \`${targetBranch}\`（合并标题 \`${msg}\`）。`,

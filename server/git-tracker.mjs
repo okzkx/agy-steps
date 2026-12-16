@@ -87,15 +87,18 @@ export function extractTaskIdsFromCommitSubject(subject, validSegmentIds = null)
       if (found.length > 0) return found;
       // If scope is a segment-level N.M (e.g. docs(13.10): 补齐 13.10.1～13.10.4), only allow explicit leading task prefix
       if (/^\d+\.\d+$/.test(scopeText)) {
-        const leading = descText.match(/^[\[(【]?(\d+\.\d+\.\d+)(?![\d.])[\])】]?(?:\s*[:：—\-]|\s+(?![～~]))/);
+        if (/^[\[(【]?\d+\.\d+\.\d+[\])】]?\s*[～~—–-]\s*\d+\.\d+\.\d+/.test(descText)) {
+          return found;
+        }
+        const leading = descText.match(/^[\[(【]?(\d+\.\d+\.\d+)(?![\d.])[\])】]?(?:\s*[:：—\-]|\s+(?![～~—–-]))/);
         if (leading && leading[1]) {
           pushIfValid(leading[1]);
         }
         return found;
       }
     }
-    // Otherwise inspect description after stripping ranges like "13.10.1～13.10.4"
-    const cleanedDesc = descText.replace(/\d+\.\d+\.\d+\s*[～~—–]\s*\d+\.\d+\.\d+/g, ' ');
+    // Otherwise inspect description after stripping ranges like "13.10.1～13.10.4" or "13.10.1-13.10.4"
+    const cleanedDesc = descText.replace(/\d+\.\d+\.\d+\s*[～~—–-]\s*\d+\.\d+\.\d+/g, ' ');
     const descRe = /(?<![\d.a-zA-Z])(\d+\.\d+\.\d+)(?![\d.])/g;
     let dm;
     while ((dm = descRe.exec(cleanedDesc)) !== null) {
@@ -105,7 +108,7 @@ export function extractTaskIdsFromCommitSubject(subject, validSegmentIds = null)
   }
 
   // 2. Non-CC subject: strip ranges first, then match standalone N.M.K (rejecting version prefixes like v1.2.3)
-  const cleaned = text.replace(/\d+\.\d+\.\d+\s*[～~—–]\s*\d+\.\d+\.\d+/g, ' ');
+  const cleaned = text.replace(/\d+\.\d+\.\d+\s*[～~—–-]\s*\d+\.\d+\.\d+/g, ' ');
   const generalRe = /(?<![\d.a-zA-Z])(\d+\.\d+\.\d+)(?![\d.])/g;
   let gm;
   while ((gm = generalRe.exec(cleaned)) !== null) {
