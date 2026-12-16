@@ -234,7 +234,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
             <button
               type="button"
               className="legend-doc-btn"
-              onClick={() => onOpenDoc(roadmap.roadmapDoc!, '学习目标实现步骤')}
+              onClick={() => onOpenDoc(roadmap.roadmapDoc!, roadmap.title || '开发目标实现步骤')}
               title="查看总路线图原文"
             >
               <IconFile size={12} />

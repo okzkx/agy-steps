@@ -1437,6 +1437,10 @@ textarea {
   padding: 1px 6px;
   border-radius: 99px;
   flex-shrink: 0;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .seg-badge-completed { background: var(--st-done-bg); color: var(--st-done); }
 .seg-badge-in_progress { background: var(--st-active-bg); color: var(--st-active); }
@@ -1536,6 +1540,7 @@ textarea {
   align-items: flex-start;
   gap: 7px;
   width: 100%;
+  min-width: 0;
 }
 .task-id {
   font-size: 11px;
@@ -1547,14 +1552,17 @@ textarea {
 .task-content {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .task-plan {
   color: var(--fg-primary);
+  overflow-wrap: anywhere;
 }
 .task-result {
   color: var(--fg-secondary);
   margin-top: 2px;
   font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .task-doc-link {
   border: none;
@@ -1565,7 +1573,12 @@ textarea {
   padding: 2px 7px;
   border-radius: 4px;
   cursor: pointer;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .task-doc-link:hover {
   filter: brightness(0.95);
@@ -1573,7 +1586,12 @@ textarea {
 .task-pending-tag {
   font-size: 10.5px;
   color: var(--fg-muted);
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .seg-doc-chips {
@@ -3672,7 +3690,9 @@ textarea {
   justify-content: flex-end;
   gap: 5px;
   flex-shrink: 0;
-  max-width: 48%;
+  min-width: 0;
+  max-width: 44%;
+  overflow: hidden;
 }
 .task-commit-chip {
   display: inline-flex;

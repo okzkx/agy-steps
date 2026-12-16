@@ -875,12 +875,15 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                               <button
                                 type="button"
                                 className="task-doc-link"
+                                title={t.docLabel || '记录'}
                                 onClick={() => onOpenDoc(t.docPath!, `${t.id} ${t.docLabel}`)}
                               >
                                 {t.docLabel || '记录'}
                               </button>
                             ) : showPendingTag ? (
-                              <span className="task-pending-tag">{pendingTagText}</span>
+                              <span className="task-pending-tag" title={pendingTagText}>
+                                {pendingTagText}
+                              </span>
                             ) : null}
                           </div>
                         </div>

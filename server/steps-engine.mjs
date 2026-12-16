@@ -285,6 +285,45 @@ function normalizeSegmentStatus(rawStatus, rawLabel = '') {
   return 'planned';
 }
 
+const DEFAULT_STATUS_LABELS = {
+  completed: '已完成',
+  in_progress: '进行中',
+  planned: '待开工',
+  partial: '部分完成',
+  deferred: '延后',
+  promoted: '已升格',
+};
+
+function extractStatusLine(body) {
+  const text = String(body || '');
+  const bq = text.match(/^>\s*(?:当前)?状态[：:]\s*([^\r\n]+)/m);
+  if (bq) return stripMdInline(bq[1].split('｜')[0]);
+  const plain = text.match(/^(?:\*\*\s*)?(?:当前)?状态[：:]\s*([^\r\n]+)/m);
+  if (plain) return stripMdInline(plain[1].replace(/\*\*\s*$/, '').split('｜')[0]);
+  return '';
+}
+
+function formatStatusLabel(rawLabel, normalizedStatus) {
+  let label = String(rawLabel || '').trim();
+  if (label) {
+    // Strip trailing verbose parenthetical detail when extracting from prose status lines
+    const strippedParen = label.replace(/[（(][^）)]*[）)]\s*$/, '').trim();
+    if (strippedParen && label.length > 14) {
+      label = strippedParen;
+    }
+    label = label.replace(/^[✅⬜🚧🟡↗️\s]+/, '').trim();
+  }
+  return label || DEFAULT_STATUS_LABELS[normalizedStatus] || normalizedStatus;
+}
+
+function extractOneLinerSummary(body) {
+  const text = String(body || '');
+  const m =
+    text.match(/^\*\*(?:一句话说明|目的)\*\*[：:]\s*([^\r\n]+)/m) ||
+    text.match(/^(?:一句话说明|目的)[：:]\s*([^\r\n]+)/m);
+  return m ? stripMdInline(m[1]).slice(0, 140) : '';
+}
+
 function classifyDocFilename(fileName) {
   const name = String(fileName || '');
   if (/^\d+\.\d+\.\d+/.test(name) || /^\d+\.\d+\.[A-Za-z]\d+/.test(name) || name.startsWith('记录-')) {
@@ -366,6 +405,7 @@ function parseTasksTable(body, segDir, rootPath) {
   const sec = extractSection(body, '(?:任务与记录|任务与提交|任务清单)');
   if (!sec) return [];
   const tasks = [];
+  let headerCols = null;
   for (const line of sec.split(/\r?\n/)) {
     const t = line.trim();
     if (!t.startsWith('|')) continue;
@@ -374,18 +414,60 @@ function parseTasksTable(body, segDir, rootPath) {
       .slice(1, -1)
       .map((c) => c.trim());
     if (cells.length < 3) continue;
-    if (/^[-:\s]+$/.test(cells[0]) || cells[0] === '编号') continue;
+    if (/^[-:\s]+$/.test(cells[0])) continue;
+    if (cells[0] === '编号' || cells[0] === '序号') {
+      headerCols = cells.map((c) => stripMdInline(c));
+      continue;
+    }
     const id = cells[0].replace(/`/g, '').trim();
     if (!id) continue;
-    const recCell = cells.length >= 4 ? cells[3] : '';
+
+    // Detect column roles from header so 3-col, 4-col, and 5-col task tables all map cleanly
+    let planIdx = 1;
+    let resultIdx = 2;
+    let recIdx = cells.length >= 4 ? 3 : -1;
+    let isStatusCol = false;
+
+    if (headerCols && headerCols.length >= 3) {
+      const findCol = (re) => headerCols.findIndex((h, idx) => idx > 0 && re.test(h));
+      const pIdx = findCol(/计划|打算|任务|内容/);
+      const rIdx = findCol(/结果|实测|现状/);
+      const sIdx = findCol(/范围|改动|产出|落点/);
+      const dIdx = findCol(/记录|文档|提交|链接/);
+      const stIdx = findCol(/状态/);
+
+      if (pIdx >= 0) planIdx = pIdx;
+      if (rIdx >= 0) {
+        resultIdx = rIdx;
+      } else if (sIdx >= 0 && headerCols.length >= 5) {
+        resultIdx = sIdx;
+      }
+
+      if (dIdx >= 0) {
+        recIdx = dIdx;
+      } else if (stIdx >= 0) {
+        recIdx = stIdx;
+        isStatusCol = true;
+      } else if (headerCols.length >= 5) {
+        // Avoid dumping long middle columns (e.g. acceptance criteria) into right-side doc tag
+        recIdx = -1;
+      }
+    }
+
+    const recCell = recIdx >= 0 && recIdx < cells.length ? cells[recIdx] : '';
     const links = recCell ? extractLinksFromText(recCell, segDir, rootPath) : [];
     const firstLink = links[0] || null;
+    let docLabel = firstLink ? firstLink.label : stripMdInline(recCell);
+    if (!firstLink && isStatusCol && docLabel.length > 24) {
+      docLabel = docLabel.replace(/[（(][^）)]*[）)]\s*$/, '').trim() || docLabel.slice(0, 24);
+    }
+
     tasks.push({
       id,
-      plan: stripMdInline(cells[1]),
-      result: stripMdInline(cells[2]),
+      plan: stripMdInline(cells[planIdx] || ''),
+      result: resultIdx >= 0 && resultIdx < cells.length ? stripMdInline(cells[resultIdx] || '') : '',
       docPath: firstLink ? firstLink.path : null,
-      docLabel: firstLink ? firstLink.label : stripMdInline(recCell),
+      docLabel,
     });
   }
   return tasks;
@@ -442,13 +524,12 @@ async function parseSegmentDirectory(stepId, stepDir, segFolder, rootPath) {
     readmePath = toPosixRel(path.relative(rootPath, readmeAbs));
   }
 
-  const statusLineMatch = body.match(/^>\s*状态：([^\r\n]+)/m);
-  const statusLine = statusLineMatch ? stripMdInline(statusLineMatch[1].split('｜')[0]) : '';
+  const statusLine = extractStatusLine(body);
   const status = normalizeSegmentStatus(fm.status, fm.status_label || statusLine);
   const statusLabel =
     typeof fm.status_label === 'string' && fm.status_label.trim()
       ? fm.status_label.trim()
-      : statusLine || status;
+      : formatStatusLabel(statusLine, status);
 
   const title =
     typeof fm.title === 'string' && fm.title.trim() ? fm.title.trim() : fallbackTitle;
@@ -457,7 +538,8 @@ async function parseSegmentDirectory(stepId, stepDir, segFolder, rootPath) {
   const summary =
     typeof fm.summary === 'string' && fm.summary.trim()
       ? fm.summary.trim()
-      : stripMdInline(planSec.split(/\r?\n\r?\n/)[0] || '').slice(0, 140);
+      : stripMdInline(planSec.split(/\r?\n\r?\n/)[0] || '').slice(0, 140) ||
+        extractOneLinerSummary(body);
   const resultSummary = stripMdInline(resultSec.split(/\r?\n\r?\n/)[0] || '').slice(0, 180);
 
   const tasks = parseTasksTable(body, segDir, rootPath);
@@ -557,23 +639,34 @@ async function parseStepDirectory(stepFolder, stepsRootAbs, rootPath) {
     readmePath = toPosixRel(path.relative(rootPath, readmeAbs));
   }
 
-  const statusLineMatch = body.match(/^>\s*状态：([^\r\n]+)/m);
-  const statusLine = statusLineMatch ? stripMdInline(statusLineMatch[1].split('｜')[0]) : '';
-  const status = normalizeStepStatus(fm.status, fm.status_label || statusLine);
-  const statusLabel =
+  const statusLine = extractStatusLine(body);
+  const hasExplicitStatus = Boolean(fm.status || fm.status_label || statusLine);
+  let status = normalizeStepStatus(fm.status, fm.status_label || statusLine);
+  let statusLabel =
     typeof fm.status_label === 'string' && fm.status_label.trim()
       ? fm.status_label.trim()
-      : statusLine || status;
+      : formatStatusLabel(statusLine, status);
   const title = typeof fm.title === 'string' && fm.title.trim() ? fm.title.trim() : fallbackTitle;
   const milestone = typeof fm.milestone === 'string' ? fm.milestone.trim() : '';
   const updatedAt = fm.updated_at ? String(fm.updated_at).trim() : '';
 
-  const planSec = extractSection(body, '计划');
+  let planSec = extractSection(body, '计划');
   const resultSec = extractSection(body, '结果');
   const summary =
     typeof fm.summary === 'string' && fm.summary.trim()
       ? fm.summary.trim()
-      : stripMdInline(planSec.split(/\r?\n\r?\n/)[0] || '').slice(0, 140);
+      : stripMdInline(planSec.split(/\r?\n\r?\n/)[0] || '').slice(0, 140) ||
+        extractOneLinerSummary(body);
+  if (!planSec) {
+    const fallbackParts = [];
+    const oneLiner = extractOneLinerSummary(body);
+    if (oneLiner) fallbackParts.push(oneLiner);
+    const criteriaSec = extractSection(body, '(?:判定线[^\\r\\n]*|整步过关[^\\r\\n]*)');
+    if (criteriaSec) fallbackParts.push(`### 验收标准\n\n${criteriaSec}`);
+    const boundarySec = extractSection(body, '(?:边界[^\\r\\n]*|这一步不做啥)');
+    if (boundarySec) fallbackParts.push(`### 边界\n\n${boundarySec}`);
+    planSec = fallbackParts.join('\n\n');
+  }
 
   // Discover segment subdirectories
   let entries = [];
@@ -764,6 +857,17 @@ async function parseStepDirectory(stepFolder, stepsRootAbs, rootPath) {
     if (counts[seg.status] !== undefined) counts[seg.status] += 1;
   }
 
+  if (!hasExplicitStatus && counts.total > 0) {
+    if (counts.completed === counts.total) {
+      status = 'completed';
+    } else if (counts.completed > 0 || counts.in_progress > 0 || counts.partial > 0) {
+      status = 'in_progress';
+    } else {
+      status = 'planned';
+    }
+    statusLabel = formatStatusLabel('', status);
+  }
+
   return {
     id: stepId,
     folder: stepFolder,
@@ -891,11 +995,12 @@ function splitFixTitleAndDesc(cellText) {
     };
   }
   const plain = stripMdInline(raw);
-  const sepIdx = plain.search(/[：:]/);
-  if (sepIdx > 0 && sepIdx < 48) {
+  // Avoid splitting inside file:line references (e.g. UICharacterBar.cs:54) or parentheticals
+  const sepMatch = plain.match(/^([^（(]{2,46}?)(?:：|:(?!\d))\s*(.+)$/);
+  if (sepMatch) {
     return {
-      title: plain.slice(0, sepIdx).trim(),
-      description: plain.slice(sepIdx + 1).trim(),
+      title: sepMatch[1].trim(),
+      description: sepMatch[2].trim(),
     };
   }
   return { title: plain.slice(0, 64), description: plain };
@@ -971,8 +1076,14 @@ async function parseFixesLedger(ledgerAbs, rootPath) {
 
   // Fallback for legacy un-migrated 待修复清单.md (scan any F\d+ table rows)
   if (items.length === 0) {
+    let curPriority = 'P2';
     for (const line of body.split(/\r?\n/)) {
       const t = line.trim();
+      const headMatch = t.match(/^##\s+.*\b(P[1-3])\b/i);
+      if (headMatch) {
+        curPriority = headMatch[1].toUpperCase();
+        continue;
+      }
       if (!t.startsWith('|')) continue;
       const cells = t
         .split('|')
@@ -985,7 +1096,7 @@ async function parseFixesLedger(ledgerAbs, rootPath) {
       const { title, description } = splitFixTitleAndDesc(cells[1]);
       items.push({
         id,
-        priority: 'P2',
+        priority: curPriority,
         category: '缺陷',
         status: st.status,
         statusLabel: st.label,
@@ -1080,7 +1191,7 @@ async function parseExtensionsLedger(ledgerAbs, rootPath) {
     const groupTitle = groupMatches[gi][1].trim();
     const groupBody = body.slice(gStart, gEnd);
 
-    const itemMatches = [...groupBody.matchAll(/^###\s+(#\d+)\s+([^\r\n]+)$/gm)];
+    const itemMatches = [...groupBody.matchAll(/^###\s+(#?\d+)\.?\s+([^\r\n]+)$/gm)];
     if (itemMatches.length === 0) continue;
 
     const introText = stripMdInline(groupBody.slice(0, itemMatches[0].index));
@@ -1090,7 +1201,8 @@ async function parseExtensionsLedger(ledgerAbs, rootPath) {
     for (let ii = 0; ii < itemMatches.length; ii += 1) {
       const iStart = itemMatches[ii].index + itemMatches[ii][0].length;
       const iEnd = ii + 1 < itemMatches.length ? itemMatches[ii + 1].index : groupBody.length;
-      const id = itemMatches[ii][1].trim();
+      const rawId = itemMatches[ii][1].trim();
+      const id = rawId.startsWith('#') ? rawId : `#${rawId}`;
       const num = parseInt(id.slice(1), 10);
       const rawTitle = itemMatches[ii][2].trim();
       const itemBody = groupBody.slice(iStart, iEnd);
@@ -1131,10 +1243,10 @@ async function parseExtensionsLedger(ledgerAbs, rootPath) {
         return m ? m[1].trim() : '';
       };
 
-      const pain = extractBullet('现状与痛点');
-      const goal = extractBullet('想做成什么[^*]*');
-      const when = extractBullet('什么时候值得做');
-      const boundaries = extractBullet('明确先不碰[^*]*');
+      const pain = extractBullet('现状与痛点|来源');
+      const goal = extractBullet('想做成什么[^*]*|内容');
+      const when = extractBullet('什么时候值得做|恢复条件');
+      const boundaries = extractBullet('明确先不碰[^*]*|边界');
 
       // Extract #N dependency chips from relationText + title
       const depMatches = `${relationText} ${rawTitle}`.match(/#\d+/g) || [];
@@ -1271,8 +1383,13 @@ export async function loadStepsWorkspace(workspaceRoot) {
 
   const { absPath: stepsRootAbs, relPath: stepsRootRel } = foundRoot;
 
-  // Locate roadmap file (学习目标实现步骤.md or ROADMAP.md or README.md)
-  const roadmapCandidates = ['学习目标实现步骤.md', 'ROADMAP.md', 'README.md'];
+  // Locate roadmap file (学习目标实现步骤.md or 开发目标实现步骤.md or ROADMAP.md or README.md)
+  const roadmapCandidates = [
+    '学习目标实现步骤.md',
+    '开发目标实现步骤.md',
+    'ROADMAP.md',
+    'README.md',
+  ];
   let roadmapAbs = null;
   for (const name of roadmapCandidates) {
     const p = path.join(stepsRootAbs, name);
@@ -1293,7 +1410,8 @@ export async function loadStepsWorkspace(workspaceRoot) {
   const archiveDoc =
     roadmapFm.archive_doc
       ? resolveRelPathSafe(stepsRootAbs, roadmapFm.archive_doc, rootPath)
-      : resolveRelPathSafe(stepsRootAbs, '学习目标执行记录归档.md', rootPath);
+      : resolveRelPathSafe(stepsRootAbs, '学习目标执行记录归档.md', rootPath) ||
+        resolveRelPathSafe(stepsRootAbs, '开发目标执行记录归档.md', rootPath);
 
   const notesRootRel = roadmapFm.notes_root || '../笔记';
   const notesRootAbsCandidate = path.resolve(stepsRootAbs, notesRootRel);

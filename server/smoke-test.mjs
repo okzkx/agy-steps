@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,8 +38,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
 const BEVY_ROOT = process.env.AGY_STEPS_TEST_WORKSPACE || 'F:\\okzkx\\bevy';
+const HAS_BEVY_ROOT = fsSync.existsSync(BEVY_ROOT);
 
 async function testEngineDirect() {
+  if (HAS_BEVY_ROOT) {
   const data = await loadStepsWorkspace(BEVY_ROOT);
   assert.equal(data.found, true, 'Should discover .agents/docs/开发步骤 in bevy workspace');
   assert.ok(data.steps.length >= 15, `Expected >= 15 steps, got ${data.steps.length}`);
@@ -134,6 +137,136 @@ async function testEngineDirect() {
   console.log(
     `[engine] OK — 15 steps, ${data.stats.totalSegments} segments, ${data.fixes.counts.total} fixes (${data.fixes.counts.open} open), ${data.extensions.counts.total} extensions, ${data.docsHub.items.length} design/research docs, payload=${(payloadBytes / 1024).toFixed(1)} KiB`,
   );
+  } else {
+    console.log(`[engine] SKIP bevy assertions — ${BEVY_ROOT} not present on this machine`);
+  }
+
+  // Synthetic 5-column non-frontmatter legacy format (开发目标实现步骤.md + **当前状态** + 5-col task table + ### 1. extensions)
+  const legacyRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-5col-'));
+  try {
+    const step1Dir = path.join(legacyRoot, '.agents', 'docs', '开发步骤', '1-底座升级');
+    const seg11Dir = path.join(step1Dir, '1.1-核心底座');
+    const step2Dir = path.join(legacyRoot, '.agents', 'docs', '开发步骤', '2-自动工具');
+    const seg21Dir = path.join(step2Dir, '2.1-脚本底座');
+    const fixesDir = path.join(legacyRoot, '.agents', 'docs', '开发步骤', '待修复清单');
+    const extDir = path.join(legacyRoot, '.agents', 'docs', '开发步骤', '外置拓展需求');
+    await Promise.all([
+      fs.mkdir(seg11Dir, { recursive: true }),
+      fs.mkdir(seg21Dir, { recursive: true }),
+      fs.mkdir(fixesDir, { recursive: true }),
+      fs.mkdir(extDir, { recursive: true }),
+    ]);
+    await fs.writeFile(
+      path.join(legacyRoot, '.agents', 'docs', '开发步骤', '开发目标实现步骤.md'),
+      '# 开发目标实现步骤\n\n## 当前位置\n\n- 正在准备步骤 2\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(legacyRoot, '.agents', 'docs', '开发步骤', '开发目标执行记录归档.md'),
+      '# 归档\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(step1Dir, 'README.md'),
+      '# 步骤 1：底座升级\n\n**一句话说明**：替换旧底座。\n\n**当前状态：✅ 全段收官（2026-12-15，已全部验证通过）**\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(seg11Dir, '1.1.1-记录.md'),
+      '# 记录\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(seg11Dir, 'README.md'),
+      [
+        '# 1.1 核心底座',
+        '',
+        '**一句话说明**：实现新存储容器。',
+        '',
+        '**当前状态：✅ 收官（2026-12-15；全部单测已通过）**',
+        '',
+        '## 任务清单',
+        '',
+        '| 编号 | 任务 | 范围 | 验收要点（判定线草案） | 状态 |',
+        '|---|---|---|---|---|',
+        '| 1.1.1 | 实现核心容器 | `Assets/Core/` | 这里是一大段非常长的验收要点描述，绝不能被塞进右侧状态标签里导致文本向左溢出重叠 | ✅ 代码就位（[记录](1.1.1-记录.md)） |',
+        '| 1.1.2 | 编写语义单测 | `Assets/Tests/` | 覆盖全部用例 | 🟡 用例就位（待 1.5 实跑） |',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(step2Dir, 'README.md'),
+      '# 步骤 2：自动工具\n\n**一句话说明**：自动化导入流程。\n\n**当前状态：⬜ 已立案（2026-12-16 待开工）**\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(seg21Dir, 'README.md'),
+      '# 2.1 脚本底座\n\n**当前状态：⬜ 已立案（2026-12-16）**\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(fixesDir, '待修复清单.md'),
+      [
+        '# 待修复清单',
+        '',
+        '## 2. P2：待排期',
+        '| 编号 | 问题 | 落点 | 修复方向 | 关闭条件 | 状态 |',
+        '|---|---|---|---|---|---|',
+        '| F1 | 注释不符（`Bar.cs:54` 写错） | `Assets/Bar.cs:54` | 顺手订正 | 一致 | ✅ |',
+        '',
+        '## 3. P3：顺手清理',
+        '| 编号 | 问题 | 落点 | 修复方向 | 状态 |',
+        '|---|---|---|---|---|',
+        '| F2 | 历史拼写问题 | `Assets/Foo.cs` | 独立重命名 | ⬜ |',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(extDir, '外置拓展需求.md'),
+      [
+        '# 外置拓展需求',
+        '',
+        '## 条目',
+        '',
+        '### 1. 热点优化（2026-12-15 登记）',
+        '',
+        '- **来源**：阶段六。',
+        '- **内容**：局部优化。',
+        '- **恢复条件**：实测发现瓶颈时。',
+        '- **边界**：不进步骤 1。',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const legacyWs = await loadStepsWorkspace(legacyRoot);
+    assert.equal(legacyWs.roadmap.roadmapDoc, '.agents/docs/开发步骤/开发目标实现步骤.md');
+    assert.equal(legacyWs.roadmap.archiveDoc, '.agents/docs/开发步骤/开发目标执行记录归档.md');
+    assert.equal(legacyWs.steps[0].status, 'completed');
+    assert.equal(legacyWs.steps[0].statusLabel, '全段收官');
+    assert.equal(legacyWs.steps[0].counts.completed, 1);
+    assert.equal(legacyWs.steps[1].status, 'planned');
+    assert.equal(legacyWs.steps[1].statusLabel, '已立案');
+    assert.equal(legacyWs.stats.nextFocus?.segmentId, '2.1');
+    assert.equal(legacyWs.fixes?.items.find((i) => i.id === 'F2')?.priority, 'P3');
+    assert.equal(legacyWs.extensions?.counts.total, 1);
+    assert.equal(legacyWs.extensions?.groups[0].items[0].id, '#1');
+
+    const legacyS1 = await loadStepDetail(legacyRoot, 1);
+    assert.equal(legacyS1.segments[0].status, 'completed');
+    assert.equal(legacyS1.segments[0].statusLabel, '收官');
+    assert.equal(legacyS1.segments[0].tasks.length, 2);
+    assert.equal(legacyS1.segments[0].tasks[0].docLabel, '记录');
+    assert.ok(legacyS1.segments[0].tasks[0].docPath?.endsWith('1.1.1-记录.md'));
+    assert.ok(
+      !legacyS1.segments[0].tasks[0].docLabel.includes('验收要点'),
+      '5-col acceptance criteria must never bleed into right-side docLabel',
+    );
+    assert.equal(legacyS1.segments[0].tasks[1].docLabel, '🟡 用例就位（待 1.5 实跑）');
+    console.log('[engine] OK — 5-column task table, bold status, 开发目标实现步骤.md, P3 fixes, and numbered extensions verified');
+  } finally {
+    await fs.rm(legacyRoot, { recursive: true, force: true }).catch(() => {});
+  }
 
   // Synthetic 3-column tasks table (no N.M.K docs/folders; info lives in N.M README + commit message)
   const synRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-3col-'));
@@ -918,15 +1051,17 @@ async function testGitTraceability() {
     assert.equal(enriched.segments[1].tasks[1].commits.length, 0);
 
     // 4. Real bevy workspace traceability check (13.10 merge-chain + 4 tasks + commit body)
-    const bevyStep13 = await loadStepDetail(BEVY_ROOT, 13);
-    const bevyStep13Git = await tracker.enrichStepDetailWithGit(BEVY_ROOT, bevyStep13);
-    const seg1310 = bevyStep13Git.segments.find((s) => s.id === '13.10');
-    assert.ok(seg1310?.git?.mergeCommit?.shortSha, 'bevy 13.10 should trace its merge-chain commit');
-    assert.equal(seg1310.git.matchedTaskCount, 4, 'bevy 13.10 should trace all 4 N.M.K commits');
-    assert.ok(
-      seg1310.tasks[0]?.commits?.[0]?.body?.includes('B1'),
-      'bevy 13.10.1 commit should hydrate its real multi-line body',
-    );
+    if (HAS_BEVY_ROOT) {
+      const bevyStep13 = await loadStepDetail(BEVY_ROOT, 13);
+      const bevyStep13Git = await tracker.enrichStepDetailWithGit(BEVY_ROOT, bevyStep13);
+      const seg1310 = bevyStep13Git.segments.find((s) => s.id === '13.10');
+      assert.ok(seg1310?.git?.mergeCommit?.shortSha, 'bevy 13.10 should trace its merge-chain commit');
+      assert.equal(seg1310.git.matchedTaskCount, 4, 'bevy 13.10 should trace all 4 N.M.K commits');
+      assert.ok(
+        seg1310.tasks[0]?.commits?.[0]?.body?.includes('B1'),
+        'bevy 13.10.1 commit should hydrate its real multi-line body',
+      );
+    }
 
     console.log('[git] OK — branch, merge-chain, 1:1 N.M.K commits, and non-Git graceful degradation verified');
   } finally {
@@ -972,6 +1107,7 @@ async function testMcpServerRoundtrip() {
       'UI resource ui://agy-steps/app.html must be registered',
     );
 
+    if (HAS_BEVY_ROOT) {
     const res = await client.callTool({
       name: 'open_steps_view',
       arguments: { rootPath: BEVY_ROOT },
@@ -1072,6 +1208,9 @@ async function testMcpServerRoundtrip() {
     });
     assert.notEqual(unbindRes.isError, true, 'steps_unbind_segment_session should succeed');
     assert.equal(unbindRes.structuredContent?.sessionContext?.sessionsBySegment?.['13.12'], undefined);
+    } else {
+      console.log(`[mcp] SKIP bevy workspace roundtrip — ${BEVY_ROOT} not present on this machine`);
+    }
 
     console.log('[mcp] OK — tools, UI resource, open_steps_view, steps_resolve_active, and segment sessions verified');
   } finally {
