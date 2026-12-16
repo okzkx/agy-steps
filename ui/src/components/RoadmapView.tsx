@@ -29,6 +29,7 @@ import {
   IconFile,
   IconLink,
   IconMerge,
+  IconPin,
   IconPlay,
   IconPlusChat,
 } from './Icons';
@@ -42,6 +43,7 @@ interface RoadmapViewProps {
   sessionContext: SessionContextPayload | null;
   gitContext: GitContextPayload | null;
   launchingSegmentId: string | null;
+  pinningConvId?: string | null;
   canMessage: boolean;
   canAttach: boolean;
   canLaunchSession: boolean;
@@ -56,7 +58,7 @@ interface RoadmapViewProps {
   onLaunchSegmentSession: (target: SegmentLaunchTarget) => void;
   onOpenSessionManager: (target: SegmentLaunchTarget) => void;
   onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
-  onCopySessionTitle: (title: string) => void;
+  onFocusBoundSession: (session: SegmentSessionInfo) => void;
   onCopyMergeChain: (cmd: string, segmentId: string) => void;
   onCloseoutSegment: (target: SegmentCloseoutTarget) => void;
 }
@@ -79,6 +81,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   sessionContext,
   gitContext,
   launchingSegmentId,
+  pinningConvId = null,
   canMessage,
   canAttach,
   canLaunchSession,
@@ -89,7 +92,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   onLaunchSegmentSession,
   onOpenSessionManager,
   onSendSegmentToCurrent,
-  onCopySessionTitle,
+  onFocusBoundSession,
   onCopyMergeChain,
   onCloseoutSegment,
 }) => {
@@ -202,21 +205,40 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
 
             {/* Bound 1:1 session indicator inside focus anchor */}
             {focusSession && (
-              <div className={`focus-session-strip run-${focusSession.runState}`}>
+              <button
+                type="button"
+                className={`focus-session-strip run-${focusSession.runState} ${
+                  !focusSession.isCurrentConversation && focusSession.runState !== 'missing'
+                    ? 'is-clickable'
+                    : ''
+                }`}
+                disabled={pinningConvId === focusSession.conversationId}
+                onClick={() => onFocusBoundSession(focusSession)}
+                title={
+                  focusSession.isCurrentConversation
+                    ? `当前正位于专属会话「${focusSession.title}」`
+                    : focusSession.pinned
+                      ? `「${focusSession.title}」已置顶在左侧会话栏顶部，点击可复制标题`
+                      : `点击将「${focusSession.title}」置顶到左侧会话栏顶部并复制标题，便于快速切入`
+                }
+              >
                 <span className={`session-state-pill state-${focusSession.runState}`}>
                   <i className="session-state-dot" />
                   {getRunStateLabel(focusSession.runState, focusSession.archived)}
                 </span>
-                <span className="focus-session-title" title={focusSession.title}>
-                  {focusSession.title}
-                </span>
+                <span className="focus-session-title">{focusSession.title}</span>
+                {focusSession.pinned && (
+                  <span className="session-pin-pill" title="已置顶在左侧会话栏顶部">
+                    <IconPin size={10} /> 已置顶
+                  </span>
+                )}
                 {focusSession.isCurrentConversation && (
                   <span className="session-here-pill">当前会话</span>
                 )}
                 {focusSession.source === 'auto' && !focusSession.isCurrentConversation && (
                   <span className="session-source-pill">自动识别</span>
                 )}
-              </div>
+              </button>
             )}
 
             {/* Git branch / merge-chain & N.M.K commit progress strip inside focus anchor */}
@@ -368,12 +390,21 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                   ) : (
                     <button
                       type="button"
-                      className="btn-subtle-sm"
-                      onClick={() => onCopySessionTitle(focusSession.title)}
-                      title="复制专属会话标题，便于在左侧会话列表切入"
+                      className={`btn-subtle-sm ${focusSession.pinned ? 'is-pinned' : ''}`}
+                      disabled={pinningConvId === focusSession.conversationId}
+                      onClick={() => onFocusBoundSession(focusSession)}
+                      title={
+                        focusSession.pinned
+                          ? '已在左侧会话栏顶部置顶，点击复制会话名'
+                          : '置顶到左侧会话栏顶部并复制标题，便于直接点击切入'
+                      }
                     >
-                      <IconCopy size={11} />
-                      复制会话名
+                      <IconPin size={11} />
+                      {pinningConvId === focusSession.conversationId
+                        ? '置顶中…'
+                        : focusSession.pinned
+                          ? '已置顶 · 复制名'
+                          : '置顶到左侧'}
                     </button>
                   )}
                   <button

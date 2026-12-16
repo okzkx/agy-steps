@@ -1120,6 +1120,7 @@ server.registerTool(
       conversationId: z.string(),
       source: z.enum(['launched', 'manual']).optional(),
       renameTitle: z.boolean().optional(),
+      pin: z.boolean().optional(),
       previousConversationId: z.string().optional(),
     }),
     _meta: APP_ONLY_META,
@@ -1133,6 +1134,7 @@ server.registerTool(
       conversationId,
       source = 'manual',
       renameTitle = false,
+      pin,
       previousConversationId = '',
     },
     extra,
@@ -1143,8 +1145,10 @@ server.registerTool(
 
       const desiredTitle = buildSegmentSessionTitle(segmentId, segmentTitle || '');
       const desiredTags = buildSegmentSessionTags(segmentId);
+      const shouldPin = typeof pin === 'boolean' ? pin : source === 'launched';
       let finalTitle = '';
       let renamed = false;
+      let pinned = false;
 
       if (convClient.isAvailable()) {
         const existing = await convClient.getConversation(conversationId, { forceRefresh: true });
@@ -1155,9 +1159,13 @@ server.registerTool(
         if (renameTitle || !existingTitle) {
           annotations.title = desiredTitle;
         }
+        if (shouldPin) {
+          annotations.pinned = true;
+        }
         const upd = await convClient.updateConversation(conversationId, annotations);
         if (upd.ok) {
           renamed = Boolean(annotations.title);
+          pinned = Boolean(upd.conversation?.pinned ?? annotations.pinned);
           finalTitle = upd.conversation?.title || annotations.title || existingTitle;
         } else {
           finalTitle = existingTitle;
@@ -1191,6 +1199,7 @@ server.registerTool(
         binding,
         reassignedFromSegmentId,
         renamed,
+        pinned,
         sessionContext,
         projectConversations,
       });
@@ -1306,6 +1315,10 @@ server.registerTool(
         return appError(new Error(created.error || '创建施工会话失败'));
       }
 
+      // Pin newly launched construction session to the top of the left sidebar
+      const pinUpd = await convClient.updateConversation(created.conversation.id, { pinned: true });
+      const pinned = Boolean(pinUpd.ok && (pinUpd.conversation?.pinned ?? true));
+
       if (args.previousConversationId && args.previousConversationId !== created.conversation.id) {
         await sessionStore.unbindSegment(resolved, args.segmentId, {
           dismissConversationId: args.previousConversationId,
@@ -1329,9 +1342,61 @@ server.registerTool(
       return appResult({
         conversationId: created.conversation.id,
         title: created.conversation.title || title,
+        pinned,
         binding,
         sessionContext: after.sessionContext,
         projectConversations: after.projectConversations,
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_pin_session',
+  {
+    description:
+      'Pin or unpin a conversation in Antigravity left sidebar via ConversationService/UpdateConversation.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      conversationId: z.string(),
+      pinned: z.boolean().optional(),
+      includeProjectConversations: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, conversationId, pinned = true, includeProjectConversations = false }, extra) => {
+    try {
+      const resolved = await resolveDirectory(rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${rootPath}`));
+
+      const cid = String(conversationId || '').trim();
+      if (!cid) return appError(new Error('缺少 conversationId'));
+
+      if (!convClient.isAvailable()) {
+        return appResult({
+          ok: false,
+          unavailable: true,
+          conversationId: cid,
+          pinned: false,
+        });
+      }
+
+      const upd = await convClient.updateConversation(cid, { pinned: Boolean(pinned) });
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const refreshed = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: true,
+        includeProjectConversations: Boolean(includeProjectConversations),
+      });
+
+      return appResult({
+        ok: upd.ok,
+        conversationId: cid,
+        pinned: upd.ok ? Boolean(upd.conversation?.pinned ?? pinned) : false,
+        error: upd.ok ? undefined : upd.error || '更新置顶状态失败',
+        sessionContext: refreshed.sessionContext,
+        projectConversations: refreshed.projectConversations,
       });
     } catch (err) {
       return appError(err);

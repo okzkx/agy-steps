@@ -31,6 +31,7 @@ import {
   IconFile,
   IconLink,
   IconMerge,
+  IconPin,
   IconPlay,
   IconPlusChat,
 } from './Icons';
@@ -45,6 +46,7 @@ interface StepDetailViewProps {
   showBackButton: boolean;
   sessionContext: SessionContextPayload | null;
   launchingSegmentId: string | null;
+  pinningConvId?: string | null;
   canMessage: boolean;
   canAttach: boolean;
   canLaunchSession: boolean;
@@ -55,7 +57,8 @@ interface StepDetailViewProps {
   onLaunchSegmentSession: (target: SegmentLaunchTarget) => void;
   onOpenSessionManager: (target: SegmentLaunchTarget) => void;
   onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
-  onCopySessionTitle: (title: string) => void;
+  onFocusBoundSession: (session: SegmentSessionInfo) => void;
+  onTogglePinSession: (session: SegmentSessionInfo, nextPinned: boolean) => void;
   onCopyCommitSha: (sha: string, label: string) => void;
   onCopyMergeChain: (cmd: string, segmentId: string) => void;
   onCloseoutSegment: (target: SegmentCloseoutTarget) => void;
@@ -82,6 +85,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   showBackButton,
   sessionContext,
   launchingSegmentId,
+  pinningConvId = null,
   canMessage,
   canAttach,
   canLaunchSession,
@@ -92,7 +96,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   onLaunchSegmentSession,
   onOpenSessionManager,
   onSendSegmentToCurrent,
-  onCopySessionTitle,
+  onFocusBoundSession,
+  onTogglePinSession,
   onCopyCommitSha,
   onCopyMergeChain,
   onCloseoutSegment,
@@ -366,9 +371,30 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                     <i className="session-state-dot" />
                     {getRunStateLabel(segSession.runState, segSession.archived)}
                   </span>
-                  <span className="seg-session-title" title={segSession.title}>
+                  <button
+                    type="button"
+                    className={`seg-session-title-btn ${
+                      !segSession.isCurrentConversation && segSession.runState !== 'missing'
+                        ? 'is-clickable'
+                        : ''
+                    }`}
+                    disabled={pinningConvId === segSession.conversationId}
+                    onClick={() => onFocusBoundSession(segSession)}
+                    title={
+                      segSession.isCurrentConversation
+                        ? `当前正位于专属会话「${segSession.title}」`
+                        : segSession.pinned
+                          ? `「${segSession.title}」已置顶在左侧会话栏顶部，点击复制标题`
+                          : `点击将「${segSession.title}」置顶到左侧会话栏顶部并复制标题`
+                    }
+                  >
                     {segSession.title}
-                  </span>
+                  </button>
+                  {segSession.pinned && (
+                    <span className="session-pin-pill" title="已置顶在左侧会话栏顶部">
+                      <IconPin size={10} /> 已置顶
+                    </span>
+                  )}
                   {segSession.isCurrentConversation && (
                     <span className="session-here-pill">当前会话</span>
                   )}
@@ -393,14 +419,37 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                       <IconPlay size={11} /> 发施工指令
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      className="chip-action"
-                      onClick={() => onCopySessionTitle(segSession.title)}
-                      title="复制会话标题，便于在左侧会话列表点击切入"
-                    >
-                      <IconCopy size={11} /> 复制会话标题
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`chip-action ${segSession.pinned ? 'is-pinned' : ''}`}
+                        disabled={pinningConvId === segSession.conversationId}
+                        onClick={() => onFocusBoundSession(segSession)}
+                        title={
+                          segSession.pinned
+                            ? '已在左侧会话栏顶部置顶，点击复制标题'
+                            : '置顶到左侧会话栏顶部并复制标题，便于直接点击切入'
+                        }
+                      >
+                        <IconPin size={11} />{' '}
+                        {pinningConvId === segSession.conversationId
+                          ? '置顶中…'
+                          : segSession.pinned
+                            ? '已置顶 · 复制名'
+                            : '置顶到左侧'}
+                      </button>
+                      {segSession.pinned && sessionContext?.lsApiAvailable && (
+                        <button
+                          type="button"
+                          className="chip-action"
+                          disabled={pinningConvId === segSession.conversationId}
+                          onClick={() => onTogglePinSession(segSession, false)}
+                          title="取消左侧会话栏置顶"
+                        >
+                          取消置顶
+                        </button>
+                      )}
+                    </>
                   )}
                   <button
                     type="button"

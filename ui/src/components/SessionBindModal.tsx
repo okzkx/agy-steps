@@ -16,8 +16,8 @@ import {
   IconBranch,
   IconCheck,
   IconClose,
-  IconCopy,
   IconLink,
+  IconPin,
   IconPlay,
   IconPlusChat,
   IconRefresh,
@@ -34,6 +34,7 @@ interface SessionBindModalProps {
   conversations: ProjectConversationEntry[];
   loading: boolean;
   busy: boolean;
+  pinningConvId?: string | null;
   canLaunch: boolean;
   canMessage: boolean;
   onClose: () => void;
@@ -41,7 +42,8 @@ interface SessionBindModalProps {
   onBindConversation: (conversationId: string, renameTitle: boolean) => Promise<void>;
   onUnbind: () => Promise<void>;
   onLaunchNew: (replaceExisting: boolean) => Promise<void>;
-  onCopyTitle: (title: string) => void;
+  onFocusBoundSession: (session: SegmentSessionInfo) => void;
+  onTogglePinSession: (session: SegmentSessionInfo, nextPinned: boolean) => void;
   onSendToCurrent: (target: SegmentLaunchTarget) => Promise<void>;
 }
 
@@ -54,6 +56,7 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
   conversations,
   loading,
   busy,
+  pinningConvId = null,
   canLaunch,
   canMessage,
   onClose,
@@ -61,7 +64,8 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
   onBindConversation,
   onUnbind,
   onLaunchNew,
-  onCopyTitle,
+  onFocusBoundSession,
+  onTogglePinSession,
   onSendToCurrent,
 }) => {
   const [query, setQuery] = useState('');
@@ -159,6 +163,11 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
                   <i className="session-state-dot" />
                   {getRunStateLabel(currentSession.runState, currentSession.archived)}
                 </span>
+                {currentSession.pinned && (
+                  <span className="session-pin-pill" title="已置顶在左侧会话栏顶部">
+                    <IconPin size={10} /> 已置顶
+                  </span>
+                )}
                 {currentSession.isCurrentConversation && (
                   <span className="session-here-pill">当前会话</span>
                 )}
@@ -172,9 +181,25 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
                 )}
               </div>
 
-              <div className="session-bound-name" title={currentSession.title}>
+              <button
+                type="button"
+                className={`session-bound-name-btn ${
+                  !currentSession.isCurrentConversation && currentSession.runState !== 'missing'
+                    ? 'is-clickable'
+                    : ''
+                }`}
+                disabled={pinningConvId === currentSession.conversationId}
+                onClick={() => onFocusBoundSession(currentSession)}
+                title={
+                  currentSession.isCurrentConversation
+                    ? currentSession.title
+                    : currentSession.pinned
+                      ? '已在左侧会话栏顶部置顶，点击复制标题'
+                      : '点击置顶到左侧会话栏顶部并复制标题'
+                }
+              >
                 {currentSession.title}
-              </div>
+              </button>
               <div className="session-bound-meta mono">
                 ID: {currentSession.conversationId.slice(0, 8)}
                 {currentSession.summary && currentSession.summary !== currentSession.title
@@ -184,7 +209,9 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
 
               {!currentSession.isCurrentConversation && (
                 <p className="session-bound-hint">
-                  已启用 1:1 防重保护；可在左侧会话列表按标题切入该会话继续施工。
+                  {currentSession.pinned
+                    ? '已置顶在左侧会话栏顶部，直接点击即可切入继续施工。'
+                    : '已启用 1:1 防重保护；点击「置顶到左侧」可将其置顶到左侧会话栏顶部快速切入。'}
                 </p>
               )}
 
@@ -199,13 +226,31 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
                     <IconPlay size={11} /> 发施工指令到本会话
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn-subtle-sm"
-                    onClick={() => onCopyTitle(currentSession.title)}
-                  >
-                    <IconCopy size={11} /> 复制会话标题
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={`btn-subtle-sm ${currentSession.pinned ? 'is-pinned' : ''}`}
+                      disabled={busy || pinningConvId === currentSession.conversationId}
+                      onClick={() => onFocusBoundSession(currentSession)}
+                    >
+                      <IconPin size={11} />{' '}
+                      {pinningConvId === currentSession.conversationId
+                        ? '置顶中…'
+                        : currentSession.pinned
+                          ? '已置顶 · 复制名'
+                          : '置顶到左侧'}
+                    </button>
+                    {currentSession.pinned && sessionContext?.lsApiAvailable && (
+                      <button
+                        type="button"
+                        className="btn-subtle-sm"
+                        disabled={busy || pinningConvId === currentSession.conversationId}
+                        onClick={() => onTogglePinSession(currentSession, false)}
+                      >
+                        取消置顶
+                      </button>
+                    )}
+                  </>
                 )}
 
                 {!confirmReopen ? (

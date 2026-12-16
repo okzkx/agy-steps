@@ -28,6 +28,7 @@ export interface SegmentSessionInfo {
   source: SegmentSessionSource;
   isCurrentConversation: boolean;
   archived?: boolean;
+  pinned?: boolean;
   updatedAt: number;
   createdAt: number;
 }
@@ -37,6 +38,7 @@ export interface ProjectConversationEntry {
   title: string;
   summary: string;
   runState: SessionRunState;
+  pinned?: boolean;
   updatedAt: number;
   isCurrentConversation: boolean;
   boundSegmentId: string | null;

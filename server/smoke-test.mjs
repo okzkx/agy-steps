@@ -300,6 +300,7 @@ async function testSessionStoreAndAutoDiscovery() {
               annotationTags: [],
               runState: 'running',
               archived: false,
+              pinned: true,
               createdAt: 1700000000000,
               updatedAt: 1700000500000,
             },
@@ -320,6 +321,7 @@ async function testSessionStoreAndAutoDiscovery() {
               annotationTags: [],
               runState: 'running',
               archived: false,
+              pinned: true,
               createdAt: 1700000000000,
               updatedAt: 1700000500000,
             },
@@ -332,6 +334,7 @@ async function testSessionStoreAndAutoDiscovery() {
               annotationTags: ['seg:13.13'],
               runState: 'idle',
               archived: false,
+              pinned: false,
               createdAt: 1700000000000,
               updatedAt: 1700000100000,
             },
@@ -369,6 +372,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.conversationId, 'conv-live-1312');
     assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.source, 'auto');
     assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.runState, 'running');
+    assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.pinned, true);
     assert.equal(resolved.sessionContext.sessionsBySegment['13.12']?.isCurrentConversation, true);
     assert.equal(resolved.sessionContext.currentBoundSegment?.segmentId, '13.12');
     assert.equal(
@@ -649,6 +653,7 @@ async function testMcpServerRoundtrip() {
     assert.ok(names.includes('steps_bind_segment_session'), 'steps_bind_segment_session tool must exist');
     assert.ok(names.includes('steps_unbind_segment_session'), 'steps_unbind_segment_session tool must exist');
     assert.ok(names.includes('steps_launch_segment_session'), 'steps_launch_segment_session tool must exist');
+    assert.ok(names.includes('steps_pin_session'), 'steps_pin_session tool must exist');
 
     const resources = await client.listResources();
     assert.ok(
@@ -712,6 +717,16 @@ async function testMcpServerRoundtrip() {
       getRes.structuredContent?.sessionContext?.sessionsBySegment?.['13.12']?.conversationId,
       'test-conv-1312',
     );
+
+    const pinRes = await client.callTool({
+      name: 'steps_pin_session',
+      arguments: {
+        rootPath: BEVY_ROOT,
+        conversationId: 'test-conv-1312',
+        pinned: true,
+      },
+    });
+    assert.notEqual(pinRes.isError, true, 'steps_pin_session should succeed gracefully');
 
     const unbindRes = await client.callTool({
       name: 'steps_unbind_segment_session',

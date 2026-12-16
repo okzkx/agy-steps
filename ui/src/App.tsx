@@ -39,6 +39,7 @@ import type {
   ProjectConversationEntry,
   SegmentCloseoutTarget,
   SegmentLaunchTarget,
+  SegmentSessionInfo,
   SessionContextPayload,
   StepDetail,
   StepStatus,
@@ -160,6 +161,7 @@ export default function App() {
   const [sessionContext, setSessionContext] = useState<SessionContextPayload | null>(null);
   const [gitContext, setGitContext] = useState<GitContextPayload | null>(null);
   const [launchingSegmentId, setLaunchingSegmentId] = useState<string | null>(null);
+  const [pinningConvId, setPinningConvId] = useState<string | null>(null);
   const [sessionModalTarget, setSessionModalTarget] = useState<SegmentLaunchTarget | null>(null);
   const [projectConversations, setProjectConversations] = useState<ProjectConversationEntry[]>([]);
   const [sessionModalLoading, setSessionModalLoading] = useState(false);
@@ -655,35 +657,147 @@ export default function App() {
     [app, showToast],
   );
 
-  const handleCopySessionTitle = useCallback(
-    (title: string) => {
-      const text = title.trim();
-      if (!text) return;
-      const done = () => showToast(`已复制「${text}」，可在左侧会话列表切换`);
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(text)
-          .then(done)
-          .catch(() => {
-            try {
-              const ta = document.createElement('textarea');
-              ta.value = text;
-              ta.style.position = 'fixed';
-              ta.style.opacity = '0';
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              document.body.removeChild(ta);
-              done();
-            } catch {
-              showToast(`会话标题：${text}`);
-            }
-          });
-      } else {
-        showToast(`会话标题：${text}`);
+  const copyTextSilently = useCallback((text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = clean;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch {
+          // Ignore clipboard fallback failure
+        }
+      });
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = clean;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // Ignore clipboard fallback failure
+      }
+    }
+  }, []);
+
+  const handleTogglePinSession = useCallback(
+    async (session: SegmentSessionInfo, nextPinned: boolean) => {
+      if (!activeRoot || !session.conversationId) return;
+      if (!sessionContext?.lsApiAvailable) {
+        showToast('当前环境未暴露 Antigravity 会话置顶接口');
+        return;
+      }
+      setPinningConvId(session.conversationId);
+      try {
+        const res = await callServerTool<{
+          ok?: boolean;
+          pinned?: boolean;
+          unavailable?: boolean;
+          error?: string;
+          sessionContext?: SessionContextPayload;
+          projectConversations?: ProjectConversationEntry[];
+        }>('steps_pin_session', {
+          rootPath: activeRoot,
+          conversationId: session.conversationId,
+          pinned: nextPinned,
+          includeProjectConversations: Boolean(sessionModalTarget),
+        });
+        if (res.sessionContext) {
+          setSessionContext(res.sessionContext);
+          sessionsSigRef.current = res.sessionContext.sessionsSignature || '';
+        }
+        if (Array.isArray(res.projectConversations)) {
+          setProjectConversations(res.projectConversations);
+        }
+        if (res.ok) {
+          showToast(
+            nextPinned
+              ? `已置顶「${session.title}」到左侧会话栏顶部，点击即可切入`
+              : `已取消「${session.title}」的左侧置顶`,
+          );
+        } else {
+          showToast(res.error || '更新会话置顶状态失败');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '更新会话置顶状态失败');
+      } finally {
+        setPinningConvId(null);
       }
     },
-    [showToast],
+    [activeRoot, callServerTool, sessionContext?.lsApiAvailable, sessionModalTarget, showToast],
+  );
+
+  const handleFocusBoundSession = useCallback(
+    async (session: SegmentSessionInfo) => {
+      const title = session.title.trim();
+      if (session.isCurrentConversation) {
+        showToast(`已在当前会话「${title}」中`);
+        return;
+      }
+      if (title) copyTextSilently(title);
+      if (session.runState === 'missing') {
+        showToast(`会话「${title}」已不存在，可在「管理 / 换绑」中重新关联或新开会话`);
+        return;
+      }
+      if (!activeRoot || !sessionContext?.lsApiAvailable) {
+        showToast(`已复制「${title}」，可在左侧会话列表切换`);
+        return;
+      }
+      if (session.pinned) {
+        showToast(`「${title}」已在左侧会话栏顶部，点击即可切入（已复制标题）`);
+        return;
+      }
+      setPinningConvId(session.conversationId);
+      try {
+        const res = await callServerTool<{
+          ok?: boolean;
+          pinned?: boolean;
+          unavailable?: boolean;
+          sessionContext?: SessionContextPayload;
+          projectConversations?: ProjectConversationEntry[];
+        }>('steps_pin_session', {
+          rootPath: activeRoot,
+          conversationId: session.conversationId,
+          pinned: true,
+          includeProjectConversations: Boolean(sessionModalTarget),
+        });
+        if (res.sessionContext) {
+          setSessionContext(res.sessionContext);
+          sessionsSigRef.current = res.sessionContext.sessionsSignature || '';
+        }
+        if (Array.isArray(res.projectConversations)) {
+          setProjectConversations(res.projectConversations);
+        }
+        if (res.ok) {
+          showToast(`已置顶「${title}」到左侧会话栏顶部，点击即可切入（已复制标题）`);
+        } else {
+          showToast(`已复制「${title}」，可在左侧会话列表切换`);
+        }
+      } catch {
+        showToast(`已复制「${title}」，可在左侧会话列表切换`);
+      } finally {
+        setPinningConvId(null);
+      }
+    },
+    [
+      activeRoot,
+      callServerTool,
+      copyTextSilently,
+      sessionContext?.lsApiAvailable,
+      sessionModalTarget,
+      showToast,
+    ],
   );
 
   const handleCopyCommitSha = useCallback(
@@ -921,6 +1035,7 @@ export default function App() {
         const launched = await callServerTool<{
           conversationId: string;
           title: string;
+          pinned?: boolean;
           sessionContext: SessionContextPayload;
           projectConversations?: ProjectConversationEntry[];
         }>('steps_launch_segment_session', {
@@ -944,7 +1059,12 @@ export default function App() {
         if (Array.isArray(launched.projectConversations)) {
           setProjectConversations(launched.projectConversations);
         }
-        showToast(`已开启专属会话「${launched.title || expectedTitle}」，可在左侧列表切换`);
+        const finalTitle = launched.title || expectedTitle;
+        showToast(
+          launched.pinned
+            ? `已开启并置顶「${finalTitle}」，请在左侧会话栏顶部点击切入`
+            : `已开启专属会话「${finalTitle}」，可在左侧列表切换`,
+        );
         return true;
       };
 
@@ -980,6 +1100,7 @@ export default function App() {
             }
           } else if (newConvId) {
             const bound = await callServerTool<{
+              pinned?: boolean;
               sessionContext: SessionContextPayload;
               projectConversations?: ProjectConversationEntry[];
             }>('steps_bind_segment_session', {
@@ -990,6 +1111,7 @@ export default function App() {
               conversationId: newConvId,
               source: 'launched',
               renameTitle: true,
+              pin: true,
               previousConversationId: replaceExisting ? existing?.conversationId : undefined,
             });
             if (bound.sessionContext) {
@@ -999,7 +1121,11 @@ export default function App() {
             if (Array.isArray(bound.projectConversations)) {
               setProjectConversations(bound.projectConversations);
             }
-            showToast(`已开启专属会话「${expectedTitle}」，可在左侧会话列表切换`);
+            showToast(
+              bound.pinned
+                ? `已开启并置顶「${expectedTitle}」，请在左侧会话栏顶部点击切入`
+                : `已开启专属会话「${expectedTitle}」，可在左侧会话列表切换`,
+            );
           } else {
             await refreshSessionsModalData(true);
             showToast(`已发起分段 ${target.segmentId} 新会话施工`);
@@ -1108,6 +1234,7 @@ export default function App() {
           sessionContext={sessionContext}
           gitContext={gitContext}
           launchingSegmentId={launchingSegmentId}
+          pinningConvId={pinningConvId}
           canMessage={canMessage}
           canAttach={canAttach}
           canLaunchSession={canLaunchSession}
@@ -1118,7 +1245,7 @@ export default function App() {
           onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
           onOpenSessionManager={handleOpenSessionManager}
           onSendSegmentToCurrent={handleSendSegmentToCurrent}
-          onCopySessionTitle={handleCopySessionTitle}
+          onFocusBoundSession={handleFocusBoundSession}
           onCopyMergeChain={handleCopyMergeChain}
           onCloseoutSegment={handleCloseoutSegment}
         />
@@ -1367,6 +1494,7 @@ export default function App() {
                   showBackButton={false}
                   sessionContext={sessionContext}
                   launchingSegmentId={launchingSegmentId}
+                  pinningConvId={pinningConvId}
                   canMessage={canMessage}
                   canAttach={canAttach}
                   canLaunchSession={canLaunchSession}
@@ -1377,7 +1505,8 @@ export default function App() {
                   onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
                   onOpenSessionManager={handleOpenSessionManager}
                   onSendSegmentToCurrent={handleSendSegmentToCurrent}
-                  onCopySessionTitle={handleCopySessionTitle}
+                  onFocusBoundSession={handleFocusBoundSession}
+                  onTogglePinSession={handleTogglePinSession}
                   onCopyCommitSha={handleCopyCommitSha}
                   onCopyMergeChain={handleCopyMergeChain}
                   onCloseoutSegment={handleCloseoutSegment}
@@ -1415,6 +1544,7 @@ export default function App() {
             showBackButton={true}
             sessionContext={sessionContext}
             launchingSegmentId={launchingSegmentId}
+            pinningConvId={pinningConvId}
             canMessage={canMessage}
             canAttach={canAttach}
             canLaunchSession={canLaunchSession}
@@ -1428,7 +1558,8 @@ export default function App() {
             onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
             onOpenSessionManager={handleOpenSessionManager}
             onSendSegmentToCurrent={handleSendSegmentToCurrent}
-            onCopySessionTitle={handleCopySessionTitle}
+            onFocusBoundSession={handleFocusBoundSession}
+            onTogglePinSession={handleTogglePinSession}
             onCopyCommitSha={handleCopyCommitSha}
             onCopyMergeChain={handleCopyMergeChain}
             onCloseoutSegment={handleCloseoutSegment}
@@ -1482,7 +1613,9 @@ export default function App() {
           await handleLaunchSegmentSession(sessionModalTarget, { replaceExisting });
           setSessionModalTarget(null);
         }}
-        onCopyTitle={handleCopySessionTitle}
+        pinningConvId={pinningConvId}
+        onFocusBoundSession={handleFocusBoundSession}
+        onTogglePinSession={handleTogglePinSession}
         onSendToCurrent={async (target) => {
           await handleSendSegmentToCurrent(target);
           setSessionModalTarget(null);

@@ -655,7 +655,7 @@ function computeSessionsSignature(currentConversationId, sessionsBySegment) {
   for (const k of keys) {
     const s = sessionsBySegment[k];
     h.update(
-      `${k}|${s.conversationId}|${s.runState}|${s.source}|${s.title}|${s.isCurrentConversation ? 1 : 0}|${s.archived ? 1 : 0}\0`,
+      `${k}|${s.conversationId}|${s.runState}|${s.source}|${s.title}|${s.isCurrentConversation ? 1 : 0}|${s.archived ? 1 : 0}|${s.pinned ? 1 : 0}\0`,
     );
   }
   return h.digest('hex').slice(0, 16);
@@ -711,6 +711,7 @@ export async function resolveWorkspaceSessions({
         annotationTags: [],
         runState: normalizeRunState('', entry.runHint),
         archived: false,
+        pinned: false,
         missing: false,
         createdAt: entry.createdAt || entry.updatedAt || 0,
         updatedAt: entry.updatedAt || 0,
@@ -742,6 +743,7 @@ export async function resolveWorkspaceSessions({
           annotationTags: conv.annotationTags,
           runState: conv.runState,
           archived: conv.archived,
+          pinned: Boolean(conv.pinned),
           missing: false,
           createdAt: conv.createdAt || existing?.createdAt || 0,
           updatedAt: conv.updatedAt || existing?.updatedAt || 0,
@@ -774,6 +776,7 @@ export async function resolveWorkspaceSessions({
               annotationTags: c.annotationTags,
               runState: c.runState,
               archived: c.archived,
+              pinned: Boolean(c.pinned),
               missing: false,
               createdAt: c.createdAt,
               updatedAt: c.updatedAt,
@@ -791,6 +794,7 @@ export async function resolveWorkspaceSessions({
               annotationTags: [],
               runState: 'missing',
               archived: false,
+              pinned: false,
               missing: true,
               createdAt: 0,
               updatedAt: 0,
@@ -819,6 +823,7 @@ export async function resolveWorkspaceSessions({
           annotationTags: c.annotationTags,
           runState: c.runState,
           archived: c.archived,
+          pinned: Boolean(c.pinned),
           missing: false,
           createdAt: c.createdAt,
           updatedAt: c.updatedAt,
@@ -851,6 +856,7 @@ export async function resolveWorkspaceSessions({
       source: binding.source,
       isCurrentConversation: Boolean(currentConversationId && binding.conversationId === currentConversationId),
       archived: Boolean(live?.archived),
+      pinned: Boolean(live?.pinned),
       updatedAt: live?.updatedAt || binding.updatedAt || binding.createdAt,
       createdAt: live?.createdAt || binding.createdAt,
     };
@@ -906,6 +912,7 @@ export async function resolveWorkspaceSessions({
       source: 'auto',
       isCurrentConversation: Boolean(currentConversationId && cand.id === currentConversationId),
       archived: Boolean(cand.archived),
+      pinned: Boolean(cand.pinned),
       updatedAt: cand.updatedAt || cand.createdAt || 0,
       createdAt: cand.createdAt || cand.updatedAt || 0,
     };
@@ -950,6 +957,7 @@ export async function resolveWorkspaceSessions({
       title: c.title || c.summary || `会话 ${c.id.slice(0, 8)}`,
       summary: c.summary || '',
       runState: c.runState,
+      pinned: Boolean(c.pinned),
       updatedAt: c.updatedAt || c.createdAt || 0,
       isCurrentConversation: Boolean(currentConversationId && c.id === currentConversationId),
       boundSegmentId: boundSegmentByConvId.get(c.id) || null,
