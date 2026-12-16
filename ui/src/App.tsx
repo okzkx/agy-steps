@@ -21,13 +21,22 @@ import {
 } from './components/Icons';
 import { RoadmapView } from './components/RoadmapView';
 import { SearchModal } from './components/SearchModal';
+import { SessionBindModal } from './components/SessionBindModal';
 import { StepDetailView } from './components/StepDetailView';
 import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
+import {
+  buildConstructionPrompt,
+  buildSegmentSessionTitle,
+  extractNewConversationId,
+} from './sessionPrompt';
 import type {
   DocReadResult,
   InitialPayload,
   MonitorStateInfo,
   PrimaryTab,
+  ProjectConversationEntry,
+  SegmentLaunchTarget,
+  SessionContextPayload,
   StepDetail,
   StepStatus,
   StepsWorkspaceData,
@@ -145,6 +154,13 @@ export default function App() {
   const [docLoading, setDocLoading] = useState(false);
   const [docError, setDocError] = useState('');
 
+  const [sessionContext, setSessionContext] = useState<SessionContextPayload | null>(null);
+  const [launchingSegmentId, setLaunchingSegmentId] = useState<string | null>(null);
+  const [sessionModalTarget, setSessionModalTarget] = useState<SegmentLaunchTarget | null>(null);
+  const [projectConversations, setProjectConversations] = useState<ProjectConversationEntry[]>([]);
+  const [sessionModalLoading, setSessionModalLoading] = useState(false);
+  const [sessionModalBusy, setSessionModalBusy] = useState(false);
+
   const [searchOpen, setSearchOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<string>('');
@@ -156,6 +172,7 @@ export default function App() {
   const hostPathRef = useRef<string>('');
   const monitorSigRef = useRef<string>('');
   const docSigRef = useRef<string>('');
+  const sessionsSigRef = useRef<string>('');
   const manualLockRef = useRef(false);
   const activeRootRef = useRef('');
   const selectedStepIdRef = useRef<number | null>(null);
@@ -180,6 +197,10 @@ export default function App() {
     setWorkspace(payload.workspace || null);
     setSuggestedScanDir(payload.suggestedScanDir || '');
     if (payload.uiPrefs) setUiPrefs(payload.uiPrefs);
+    if (payload.sessionContext !== undefined) {
+      setSessionContext(payload.sessionContext || null);
+      sessionsSigRef.current = payload.sessionContext?.sessionsSignature || '';
+    }
     if (payload.monitorState?.stepsSignature) {
       monitorSigRef.current = payload.monitorState.stepsSignature;
     }
@@ -190,6 +211,9 @@ export default function App() {
     if (payload.initialStepId != null) {
       setSelectedStepId(payload.initialStepId);
       setFocusSegmentId(payload.initialSegmentId || null);
+    } else if (payload.sessionContext?.currentBoundSegment && window.innerWidth >= 880) {
+      setSelectedStepId(payload.sessionContext.currentBoundSegment.stepId);
+      setFocusSegmentId(payload.sessionContext.currentBoundSegment.segmentId);
     } else if (payload.workspace?.roadmap?.currentStep && window.innerWidth >= 880) {
       setSelectedStepId(payload.workspace.roadmap.currentStep);
     }
@@ -354,6 +378,10 @@ export default function App() {
         const rootChanged = normalizePathKey(res.activeRoot) !== normalizePathKey(activeRootRef.current);
         setActiveRoot(res.activeRoot);
         setWorkspace(res.workspace);
+        if (res.sessionContext !== undefined) {
+          setSessionContext(res.sessionContext || null);
+          sessionsSigRef.current = res.sessionContext?.sessionsSignature || '';
+        }
         if (res.workspaces) setWorkspaces(res.workspaces);
         if (res.suggestedScanDir) setSuggestedScanDir(res.suggestedScanDir);
         if (res.monitorState?.stepsSignature) {
@@ -402,11 +430,20 @@ export default function App() {
             activeRoot: string;
             resolution: WorkspaceResolutionInfo;
             monitorState: MonitorStateInfo | null;
+            sessionContext?: SessionContextPayload | null;
           }>('steps_resolve_active', {
             hostContextPath: hostPathRef.current || undefined,
             watchRootPath: activeRootRef.current,
             watchDocPath: currentDocPathRef.current || undefined,
           });
+
+          if (
+            probe.sessionContext &&
+            probe.sessionContext.sessionsSignature !== sessionsSigRef.current
+          ) {
+            sessionsSigRef.current = probe.sessionContext.sessionsSignature;
+            setSessionContext(probe.sessionContext);
+          }
 
           const autoSig = `${normalizePathKey(probe.activeRoot)}:${probe.resolution?.source || ''}`;
           if (
@@ -465,6 +502,11 @@ export default function App() {
   const hostCaps = app?.getHostCapabilities?.();
   const canMessage = Boolean(hostCaps?.message) || Boolean(previewBridge);
   const canAttach = Boolean(hostCaps?.updateModelContext) || Boolean(previewBridge);
+  const canLaunchSession = Boolean(
+    canMessage ||
+      (sessionContext?.lsApiAvailable && sessionContext?.targetProjectId) ||
+      previewBridge,
+  );
 
   const handleOpenDoc = useCallback((relPath: string, title?: string) => {
     setDocStack((prev) => {
@@ -590,6 +632,304 @@ export default function App() {
     [app, showToast],
   );
 
+  const handleCopySessionTitle = useCallback(
+    (title: string) => {
+      const text = title.trim();
+      if (!text) return;
+      const done = () => showToast(`已复制「${text}」，可在左侧会话列表切换`);
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(done)
+          .catch(() => {
+            try {
+              const ta = document.createElement('textarea');
+              ta.value = text;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+              done();
+            } catch {
+              showToast(`会话标题：${text}`);
+            }
+          });
+      } else {
+        showToast(`会话标题：${text}`);
+      }
+    },
+    [showToast],
+  );
+
+  const refreshSessionsModalData = useCallback(
+    async (forceRefresh = true) => {
+      if (!activeRoot) return;
+      setSessionModalLoading(true);
+      try {
+        const res = await callServerTool<{
+          sessionContext: SessionContextPayload;
+          projectConversations?: ProjectConversationEntry[];
+        }>('steps_get_sessions', {
+          rootPath: activeRoot,
+          forceRefresh,
+          includeProjectConversations: true,
+        });
+        if (res.sessionContext) {
+          setSessionContext(res.sessionContext);
+          sessionsSigRef.current = res.sessionContext.sessionsSignature || '';
+        }
+        if (Array.isArray(res.projectConversations)) {
+          setProjectConversations(res.projectConversations);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '读取会话列表失败');
+      } finally {
+        setSessionModalLoading(false);
+      }
+    },
+    [activeRoot, callServerTool, showToast],
+  );
+
+  const handleOpenSessionManager = useCallback(
+    (target: SegmentLaunchTarget) => {
+      setSessionModalTarget(target);
+      refreshSessionsModalData(true);
+    },
+    [refreshSessionsModalData],
+  );
+
+  const handleSendSegmentToCurrent = useCallback(
+    async (target: SegmentLaunchTarget) => {
+      const prompt = buildConstructionPrompt(target);
+      await handleSendMessage(prompt);
+    },
+    [handleSendMessage],
+  );
+
+  const handleBindConversation = useCallback(
+    async (conversationId: string, renameTitle: boolean) => {
+      if (!activeRoot || !sessionModalTarget) return;
+      setSessionModalBusy(true);
+      try {
+        const prevSession =
+          sessionContext?.sessionsBySegment?.[sessionModalTarget.segmentId] || null;
+        const res = await callServerTool<{
+          sessionContext: SessionContextPayload;
+          projectConversations?: ProjectConversationEntry[];
+          reassignedFromSegmentId?: string | null;
+        }>('steps_bind_segment_session', {
+          rootPath: activeRoot,
+          segmentId: sessionModalTarget.segmentId,
+          stepId: sessionModalTarget.stepId,
+          segmentTitle: sessionModalTarget.segmentTitle,
+          conversationId,
+          source: 'manual',
+          renameTitle,
+          previousConversationId: prevSession?.conversationId,
+        });
+        if (res.sessionContext) {
+          setSessionContext(res.sessionContext);
+          sessionsSigRef.current = res.sessionContext.sessionsSignature || '';
+        }
+        if (Array.isArray(res.projectConversations)) {
+          setProjectConversations(res.projectConversations);
+        }
+        const suffix = res.reassignedFromSegmentId
+          ? `（已从 ${res.reassignedFromSegmentId} 改绑）`
+          : '';
+        showToast(`已关联分段 ${sessionModalTarget.segmentId} 的专属会话${suffix}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '关联会话失败');
+      } finally {
+        setSessionModalBusy(false);
+      }
+    },
+    [activeRoot, sessionModalTarget, sessionContext, callServerTool, showToast],
+  );
+
+  const handleUnbindSegment = useCallback(async () => {
+    if (!activeRoot || !sessionModalTarget) return;
+    setSessionModalBusy(true);
+    try {
+      const prevSession =
+        sessionContext?.sessionsBySegment?.[sessionModalTarget.segmentId] || null;
+      const res = await callServerTool<{
+        sessionContext: SessionContextPayload;
+        projectConversations?: ProjectConversationEntry[];
+      }>('steps_unbind_segment_session', {
+        rootPath: activeRoot,
+        segmentId: sessionModalTarget.segmentId,
+        conversationId: prevSession?.conversationId,
+      });
+      if (res.sessionContext) {
+        setSessionContext(res.sessionContext);
+        sessionsSigRef.current = res.sessionContext.sessionsSignature || '';
+      }
+      if (Array.isArray(res.projectConversations)) {
+        setProjectConversations(res.projectConversations);
+      }
+      showToast(`已解除分段 ${sessionModalTarget.segmentId} 的会话绑定`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '解绑失败');
+    } finally {
+      setSessionModalBusy(false);
+    }
+  }, [activeRoot, sessionModalTarget, sessionContext, callServerTool, showToast]);
+
+  const handleLaunchSegmentSession = useCallback(
+    async (target: SegmentLaunchTarget, { replaceExisting = false } = {}) => {
+      if (!activeRoot) return;
+      const existing = sessionContext?.sessionsBySegment?.[target.segmentId] || null;
+      if (existing && !replaceExisting) {
+        handleOpenSessionManager(target);
+        showToast(`分段 ${target.segmentId} 已有专属会话，已打开管理视图`);
+        return;
+      }
+
+      const prompt = buildConstructionPrompt(target);
+      const expectedTitle = buildSegmentSessionTitle(target.segmentId, target.segmentTitle);
+      setLaunchingSegmentId(target.segmentId);
+      setSessionModalBusy(true);
+
+      const fallbackServerCreate = async (): Promise<boolean> => {
+        if (!sessionContext?.lsApiAvailable || !sessionContext?.targetProjectId) {
+          return false;
+        }
+        const launched = await callServerTool<{
+          conversationId: string;
+          title: string;
+          sessionContext: SessionContextPayload;
+          projectConversations?: ProjectConversationEntry[];
+        }>('steps_launch_segment_session', {
+          rootPath: activeRoot,
+          segmentId: target.segmentId,
+          stepId: target.stepId,
+          stepTitle: target.stepTitle,
+          segmentTitle: target.segmentTitle,
+          planDoc: target.planDoc,
+          readmePath: target.readmePath,
+          summary: target.summary,
+          prompt,
+          previousConversationId: replaceExisting ? existing?.conversationId : undefined,
+        });
+        if (launched.sessionContext) {
+          setSessionContext(launched.sessionContext);
+          sessionsSigRef.current = launched.sessionContext.sessionsSignature || '';
+        }
+        if (Array.isArray(launched.projectConversations)) {
+          setProjectConversations(launched.projectConversations);
+        }
+        showToast(`已开启专属会话「${launched.title || expectedTitle}」，可在左侧列表切换`);
+        return true;
+      };
+
+      try {
+        const sameProject = sessionContext?.workspaceMatchesCurrent !== false;
+
+        if (app && canMessage && sameProject) {
+          let newConvId = '';
+          let hostRejected = false;
+          try {
+            const sendRes = await app.sendMessage({
+              role: 'user',
+              content: [{ type: 'text', text: prompt }],
+              _meta: {
+                'com.google.antigravity/message': {
+                  target: 'new',
+                },
+              },
+            } as Parameters<McpAppInstance['sendMessage']>[0]);
+            if (sendRes?.isError) {
+              hostRejected = true;
+            } else {
+              newConvId = extractNewConversationId(sendRes);
+            }
+          } catch {
+            hostRejected = true;
+          }
+
+          if (hostRejected) {
+            const ok = await fallbackServerCreate();
+            if (!ok) {
+              showToast('宿主拒绝创建后台新会话，请稍后重试或手动新建后关联');
+            }
+          } else if (newConvId) {
+            const bound = await callServerTool<{
+              sessionContext: SessionContextPayload;
+              projectConversations?: ProjectConversationEntry[];
+            }>('steps_bind_segment_session', {
+              rootPath: activeRoot,
+              segmentId: target.segmentId,
+              stepId: target.stepId,
+              segmentTitle: target.segmentTitle,
+              conversationId: newConvId,
+              source: 'launched',
+              renameTitle: true,
+              previousConversationId: replaceExisting ? existing?.conversationId : undefined,
+            });
+            if (bound.sessionContext) {
+              setSessionContext(bound.sessionContext);
+              sessionsSigRef.current = bound.sessionContext.sessionsSignature || '';
+            }
+            if (Array.isArray(bound.projectConversations)) {
+              setProjectConversations(bound.projectConversations);
+            }
+            showToast(`已开启专属会话「${expectedTitle}」，可在左侧会话列表切换`);
+          } else {
+            await refreshSessionsModalData(true);
+            showToast(`已发起分段 ${target.segmentId} 新会话施工`);
+          }
+        } else if (previewBridge) {
+          const mockId = `preview-${target.segmentId}-${Date.now().toString(36)}`;
+          const res = await callServerTool<{
+            sessionContext: SessionContextPayload;
+            projectConversations?: ProjectConversationEntry[];
+          }>('steps_bind_segment_session', {
+            rootPath: activeRoot,
+            segmentId: target.segmentId,
+            stepId: target.stepId,
+            segmentTitle: target.segmentTitle,
+            conversationId: mockId,
+            source: 'launched',
+            renameTitle: true,
+          });
+          if (res.sessionContext) setSessionContext(res.sessionContext);
+          if (Array.isArray(res.projectConversations)) {
+            setProjectConversations(res.projectConversations);
+          }
+          showToast(`已开启专属会话「${expectedTitle}」`);
+        } else {
+          const ok = await fallbackServerCreate();
+          if (!ok) {
+            showToast(
+              sameProject
+                ? '当前视图不支持直接新建会话，请在对话侧栏中使用'
+                : '当前面板已切换到其他工程，请先切到该工程会话后再一键开启专属会话',
+            );
+          }
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '开启施工会话失败');
+      } finally {
+        setLaunchingSegmentId(null);
+        setSessionModalBusy(false);
+      }
+    },
+    [
+      activeRoot,
+      sessionContext,
+      app,
+      canMessage,
+      previewBridge,
+      callServerTool,
+      handleOpenSessionManager,
+      refreshSessionsModalData,
+      showToast,
+    ],
+  );
+
   // Split resizer drag
   const startSplitResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -642,11 +982,19 @@ export default function App() {
           steps={workspace.steps}
           filter={roadmapFilter}
           selectedStepId={selectedStepId}
+          sessionContext={sessionContext}
+          launchingSegmentId={launchingSegmentId}
           canMessage={canMessage}
+          canAttach={canAttach}
+          canLaunchSession={canLaunchSession}
           onFilterChange={setRoadmapFilter}
           onSelectStep={handleSelectStep}
           onOpenDoc={handleOpenDoc}
-          onSendMessage={handleSendMessage}
+          onAttachContext={handleAttachContext}
+          onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
+          onOpenSessionManager={handleOpenSessionManager}
+          onSendSegmentToCurrent={handleSendSegmentToCurrent}
+          onCopySessionTitle={handleCopySessionTitle}
         />
       );
     }
@@ -829,6 +1177,31 @@ export default function App() {
         )}
       </div>
 
+      {/* Row 2.5: Current Conversation Bound Segment Banner */}
+      {sessionContext?.currentBoundSegment && workspace?.found && (
+        <div className="current-session-strip">
+          <span className="current-session-dot" />
+          <span className="current-session-label">
+            当前会话对应分段{' '}
+            <b className="mono">{sessionContext.currentBoundSegment.segmentId}</b>{' '}
+            {sessionContext.currentBoundSegment.segmentTitle}
+          </span>
+          <button
+            type="button"
+            className="current-session-jump"
+            onClick={() =>
+              handleSelectStep(
+                sessionContext.currentBoundSegment!.stepId,
+                sessionContext.currentBoundSegment!.segmentId,
+                'overview',
+              )
+            }
+          >
+            定位本段
+          </button>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main className="pane-body">
         {isSplitMode ? (
@@ -865,13 +1238,19 @@ export default function App() {
                   initialSubTab={stepSubTab}
                   focusSegmentId={focusSegmentId}
                   showBackButton={false}
+                  sessionContext={sessionContext}
+                  launchingSegmentId={launchingSegmentId}
                   canMessage={canMessage}
                   canAttach={canAttach}
+                  canLaunchSession={canLaunchSession}
                   onBack={() => setSelectedStepId(null)}
                   onOpenDoc={handleOpenDoc}
                   onOpenNativeFile={handleOpenNativeFile}
                   onAttachContext={handleAttachContext}
-                  onSendMessage={handleSendMessage}
+                  onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
+                  onOpenSessionManager={handleOpenSessionManager}
+                  onSendSegmentToCurrent={handleSendSegmentToCurrent}
+                  onCopySessionTitle={handleCopySessionTitle}
                 />
               )}
             </div>
@@ -903,8 +1282,11 @@ export default function App() {
             initialSubTab={stepSubTab}
             focusSegmentId={focusSegmentId}
             showBackButton={true}
+            sessionContext={sessionContext}
+            launchingSegmentId={launchingSegmentId}
             canMessage={canMessage}
             canAttach={canAttach}
+            canLaunchSession={canLaunchSession}
             onBack={() => {
               setSelectedStepId(null);
               setFocusSegmentId(null);
@@ -912,7 +1294,10 @@ export default function App() {
             onOpenDoc={handleOpenDoc}
             onOpenNativeFile={handleOpenNativeFile}
             onAttachContext={handleAttachContext}
-            onSendMessage={handleSendMessage}
+            onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
+            onOpenSessionManager={handleOpenSessionManager}
+            onSendSegmentToCurrent={handleSendSegmentToCurrent}
+            onCopySessionTitle={handleCopySessionTitle}
           />
         ) : (
           renderPrimaryPane()
@@ -933,6 +1318,37 @@ export default function App() {
           onOpenDoc={handleOpenDoc}
         />
       )}
+
+      {/* Segment Session Manager Modal */}
+      <SessionBindModal
+        open={Boolean(sessionModalTarget)}
+        target={sessionModalTarget}
+        currentSession={
+          sessionModalTarget
+            ? sessionContext?.sessionsBySegment?.[sessionModalTarget.segmentId] || null
+            : null
+        }
+        sessionContext={sessionContext}
+        conversations={projectConversations}
+        loading={sessionModalLoading}
+        busy={sessionModalBusy}
+        canLaunch={canLaunchSession}
+        canMessage={canMessage}
+        onClose={() => setSessionModalTarget(null)}
+        onRefresh={() => refreshSessionsModalData(true)}
+        onBindConversation={handleBindConversation}
+        onUnbind={handleUnbindSegment}
+        onLaunchNew={async (replaceExisting) => {
+          if (!sessionModalTarget) return;
+          await handleLaunchSegmentSession(sessionModalTarget, { replaceExisting });
+          setSessionModalTarget(null);
+        }}
+        onCopyTitle={handleCopySessionTitle}
+        onSendToCurrent={async (target) => {
+          await handleSendSegmentToCurrent(target);
+          setSessionModalTarget(null);
+        }}
+      />
 
       {/* Toast */}
       {toast && <div className="toast-banner">{toast}</div>}

@@ -2535,6 +2535,7 @@ textarea {
   bottom: 14px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   padding: 6px 14px;
   border-radius: 99px;
   background: var(--fg-primary);
@@ -2544,4 +2545,607 @@ textarea {
   box-shadow: var(--shadow-pop);
   z-index: 99;
   pointer-events: none;
+  text-align: center;
+}
+
+/* ==========================================================================
+   1:1 Segment <-> Conversation Session UI
+   ========================================================================== */
+@keyframes session-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--st-active) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px transparent;
+  }
+}
+
+/* Current Conversation Banner */
+.current-session-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 3px 10px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border-subtle));
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+.current-session-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.current-session-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.current-session-label b {
+  color: var(--accent);
+  font-weight: 700;
+}
+.current-session-jump {
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--bg-canvas);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.current-session-jump:hover {
+  background: var(--accent-soft);
+}
+
+/* Focus Anchor Session Strip */
+.focus-session-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.focus-session-strip.run-running {
+  border-color: color-mix(in srgb, var(--st-active) 45%, var(--border));
+  background: color-mix(in srgb, var(--st-active) 6%, var(--bg-surface));
+}
+.focus-session-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-session-launch {
+  border-color: color-mix(in srgb, var(--st-active) 45%, var(--border));
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+.btn-session-launch:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--st-active) 20%, transparent);
+}
+.btn-primary-sm:disabled,
+.btn-subtle-sm:disabled,
+.chip-action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Shared Session Pills & Dots */
+.session-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+.session-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.session-state-pill.state-running {
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+.session-state-pill.state-running .session-state-dot {
+  animation: session-pulse 1.6s ease-in-out infinite;
+}
+.session-state-pill.state-idle {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+.session-state-pill.state-cancelling {
+  background: var(--st-partial-bg);
+  color: var(--st-partial);
+}
+.session-state-pill.state-missing {
+  background: var(--st-danger-bg);
+  color: var(--st-danger);
+}
+
+.session-here-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.session-source-pill {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+/* Step Spine Pip & Footer Session Markers */
+.seg-pip.has-session {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.seg-pip.has-session-running {
+  background: var(--st-active);
+  box-shadow: 0 0 0 1.5px var(--st-active);
+}
+.seg-pip.is-current-conv {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.micro-chip.chip-session {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.micro-chip.chip-session.is-running {
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+.micro-chip.chip-session.is-here {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Segment Card Header Mini Session Pill & Expanded Session Box */
+.seg-card.is-current-session-card {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+}
+.seg-session-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  flex-shrink: 0;
+}
+.seg-session-mini.is-running {
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+.seg-session-mini.is-here {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.seg-session-mini.is-muted {
+  background: var(--st-muted-bg);
+  color: var(--st-muted);
+}
+
+.seg-session-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+.seg-session-box.run-running {
+  border-color: color-mix(in srgb, var(--st-active) 50%, var(--border));
+}
+.seg-session-box.run-missing {
+  border-color: color-mix(in srgb, var(--st-danger) 40%, var(--border));
+}
+.seg-session-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.seg-session-title {
+  flex: 1;
+  min-width: 110px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.seg-session-time {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.seg-session-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+/* Session Bind / Manager Modal */
+.session-modal {
+  width: min(490px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 80px));
+  border-radius: var(--radius-lg);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.session-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.session-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.session-seg-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--st-active-bg);
+  color: var(--st-active);
+  flex-shrink: 0;
+}
+.session-modal-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.session-modal-body {
+  padding: 11px 12px 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.session-bound-card {
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.session-bound-card.run-running {
+  border-color: color-mix(in srgb, var(--st-active) 50%, var(--border));
+}
+.session-bound-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.session-time {
+  margin-left: auto;
+}
+.session-bound-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-primary);
+  word-break: break-word;
+}
+.session-bound-meta {
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-bound-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+.session-bound-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.session-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.btn-danger-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--st-danger);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-danger-sm:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.btn-ghost-danger-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--st-danger) 35%, var(--border));
+  background: transparent;
+  color: var(--st-danger);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-left: auto;
+}
+.btn-ghost-danger-sm:hover:not(:disabled) {
+  background: var(--st-danger-bg);
+}
+
+.session-empty-cta {
+  padding: 10px 11px;
+  border-radius: var(--radius-md);
+  border: 1px dashed color-mix(in srgb, var(--st-active) 45%, var(--border));
+  background: color-mix(in srgb, var(--st-active) 5%, var(--bg-surface));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.session-empty-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.session-empty-text strong {
+  color: var(--fg-primary);
+}
+.session-empty-text span {
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+.session-quick-bind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-canvas));
+}
+.session-quick-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.session-quick-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+.session-quick-sub {
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-warn-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+
+.session-rename-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.session-rename-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.session-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.session-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.session-conv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.session-conv-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s, border-color 0.12s;
+}
+.session-conv-row:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.session-conv-row.is-bound-here {
+  border-color: color-mix(in srgb, var(--st-done) 45%, var(--border));
+  background: color-mix(in srgb, var(--st-done) 6%, var(--bg-surface));
+  cursor: default;
+}
+.session-row-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: var(--fg-muted);
+}
+.dot-run-running {
+  background: var(--st-active);
+  animation: session-pulse 1.6s ease-in-out infinite;
+}
+.dot-run-idle {
+  background: var(--st-done);
+}
+.dot-run-cancelling {
+  background: var(--st-partial);
+}
+.session-conv-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.session-conv-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.session-conv-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.session-mini-tag.tag-here {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.session-mini-tag.tag-ok {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+.session-mini-tag.tag-other {
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+}
+.session-conv-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  min-width: 0;
+}
+.session-conv-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

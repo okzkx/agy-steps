@@ -1,11 +1,26 @@
 import React, { useMemo } from 'react';
-import type { GlobalStats, RoadmapMeta, SegmentStatus, StepOverview, StepStatus } from '../types';
+import { getRunStateLabel } from '../sessionPrompt';
+import type {
+  GlobalStats,
+  RoadmapMeta,
+  SegmentLaunchTarget,
+  SegmentSessionInfo,
+  SegmentStatus,
+  SessionContextPayload,
+  StepOverview,
+  StepStatus,
+} from '../types';
 import {
+  IconAttach,
   IconBook,
+  IconChat,
   IconCheck,
   IconChevronRight,
+  IconCopy,
   IconFile,
+  IconLink,
   IconPlay,
+  IconPlusChat,
 } from './Icons';
 
 interface RoadmapViewProps {
@@ -14,11 +29,23 @@ interface RoadmapViewProps {
   steps: StepOverview[];
   filter: 'all' | StepStatus;
   selectedStepId: number | null;
+  sessionContext: SessionContextPayload | null;
+  launchingSegmentId: string | null;
   canMessage: boolean;
+  canAttach: boolean;
+  canLaunchSession: boolean;
   onFilterChange: (f: 'all' | StepStatus) => void;
-  onSelectStep: (stepId: number, focusSegmentId?: string, initialSubTab?: 'overview' | 'docs' | 'readme') => void;
+  onSelectStep: (
+    stepId: number,
+    focusSegmentId?: string,
+    initialSubTab?: 'overview' | 'docs' | 'readme',
+  ) => void;
   onOpenDoc: (relPath: string, title?: string) => void;
-  onSendMessage: (text: string) => void;
+  onAttachContext: (label: string, text: string) => void;
+  onLaunchSegmentSession: (target: SegmentLaunchTarget) => void;
+  onOpenSessionManager: (target: SegmentLaunchTarget) => void;
+  onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
+  onCopySessionTitle: (title: string) => void;
 }
 
 const SEG_STATUS_CLASS: Record<SegmentStatus, string> = {
@@ -36,19 +63,25 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   steps,
   filter,
   selectedStepId,
+  sessionContext,
+  launchingSegmentId,
   canMessage,
+  canAttach,
+  canLaunchSession,
   onFilterChange,
   onSelectStep,
   onOpenDoc,
-  onSendMessage,
+  onAttachContext,
+  onLaunchSegmentSession,
+  onOpenSessionManager,
+  onSendSegmentToCurrent,
+  onCopySessionTitle,
 }) => {
   const filteredSteps = useMemo(() => {
     if (filter === 'all') return steps;
     return steps.filter((s) => s.status === filter);
   }, [steps, filter]);
 
-  // Display order: when viewing "all", show active & planned near top? No — architectural sequence 1..15 is true order,
-  // with an explicit "当前推进锚点" hero card at the top jumping straight to the active step & next segment!
   const donePct =
     stats.totalSegments > 0
       ? Math.round((stats.completedSegments / stats.totalSegments) * 100)
@@ -59,6 +92,21 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
       : 0;
 
   const focus = stats.nextFocus;
+  const sessionsBySegment = sessionContext?.sessionsBySegment || {};
+  const focusSession: SegmentSessionInfo | null = focus
+    ? sessionsBySegment[focus.segmentId] || null
+    : null;
+  const focusTarget: SegmentLaunchTarget | null = focus
+    ? {
+        stepId: focus.stepId,
+        stepTitle: focus.stepTitle,
+        segmentId: focus.segmentId,
+        segmentTitle: focus.segmentTitle,
+        planDoc: focus.planDoc,
+        readmePath: focus.readmeDoc,
+        summary: focus.summary,
+      }
+    : null;
 
   return (
     <div className="view-scroll">
@@ -72,7 +120,8 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
           <div className="hero-ratio mono">
             <span className="hero-pct">{donePct}%</span>
             <span className="hero-ratio-sub">
-              {stats.completedSteps}/{stats.totalSteps} 步 · {stats.completedSegments}/{stats.totalSegments} 段
+              {stats.completedSteps}/{stats.totalSteps} 步 · {stats.completedSegments}/
+              {stats.totalSegments} 段
             </span>
           </div>
         </div>
@@ -112,7 +161,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
         </div>
 
         {/* Active Focus Anchor Card */}
-        {focus && (
+        {focus && focusTarget && (
           <div className="focus-anchor">
             <div className="focus-anchor-head">
               <span className="focus-tag">
@@ -128,6 +177,26 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
               <span className="focus-seg-title">{focus.segmentTitle}</span>
             </div>
             {focus.summary && <p className="focus-summary">{focus.summary}</p>}
+
+            {/* Bound 1:1 session indicator inside focus anchor */}
+            {focusSession && (
+              <div className={`focus-session-strip run-${focusSession.runState}`}>
+                <span className={`session-state-pill state-${focusSession.runState}`}>
+                  <i className="session-state-dot" />
+                  {getRunStateLabel(focusSession.runState, focusSession.archived)}
+                </span>
+                <span className="focus-session-title" title={focusSession.title}>
+                  {focusSession.title}
+                </span>
+                {focusSession.isCurrentConversation && (
+                  <span className="session-here-pill">当前会话</span>
+                )}
+                {focusSession.source === 'auto' && !focusSession.isCurrentConversation && (
+                  <span className="session-source-pill">自动识别</span>
+                )}
+              </div>
+            )}
+
             <div className="focus-actions">
               <button
                 type="button"
@@ -146,16 +215,82 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                   看施工计划
                 </button>
               )}
-              {canMessage && (
-                <button
-                  type="button"
-                  className="btn-subtle-sm"
-                  onClick={() => onSendMessage(`/plan-execute ${focus.segmentId}`)}
-                  title={`发送 /plan-execute ${focus.segmentId} 到当前对话`}
-                >
-                  <IconPlay size={11} />
-                  启动施工
-                </button>
+
+              {focusSession ? (
+                <>
+                  {focusSession.isCurrentConversation && canMessage ? (
+                    <button
+                      type="button"
+                      className="btn-subtle-sm"
+                      onClick={() => onSendSegmentToCurrent(focusTarget)}
+                      title={`向当前专属会话发送 /plan-execute ${focus.segmentId}`}
+                    >
+                      <IconPlay size={11} />
+                      发施工指令
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-subtle-sm"
+                      onClick={() => onCopySessionTitle(focusSession.title)}
+                      title="复制专属会话标题，便于在左侧会话列表切入"
+                    >
+                      <IconCopy size={11} />
+                      复制会话名
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-subtle-sm"
+                    onClick={() => onOpenSessionManager(focusTarget)}
+                    title="查看、改绑、重开或解绑本段专属会话"
+                  >
+                    <IconLink size={11} />
+                    管理会话
+                  </button>
+                </>
+              ) : (
+                <>
+                  {canLaunchSession && (
+                    <button
+                      type="button"
+                      className="btn-subtle-sm btn-session-launch"
+                      disabled={launchingSegmentId === focus.segmentId}
+                      onClick={() => onLaunchSegmentSession(focusTarget)}
+                      title={`为分段 ${focus.segmentId} 新建独立会话并发送 /plan-execute ${focus.segmentId}`}
+                    >
+                      <IconPlusChat size={12} />
+                      {launchingSegmentId === focus.segmentId ? '开启中…' : '新会话施工'}
+                    </button>
+                  )}
+                  {canAttach && (
+                    <button
+                      type="button"
+                      className="btn-subtle-sm"
+                      onClick={() =>
+                        onAttachContext(
+                          `分段 ${focus.segmentId} ${focus.segmentTitle}`,
+                          `分段 ${focus.segmentId} ${focus.segmentTitle}（${focus.statusLabel}）\n摘要：${focus.summary}\n${
+                            focus.readmeDoc ? `README：${focus.readmeDoc}\n` : ''
+                          }${focus.planDoc ? `施工计划：${focus.planDoc}` : ''}`,
+                        )
+                      }
+                      title="仅作为上下文附带到当前对话输入框"
+                    >
+                      <IconAttach size={11} />
+                      带入当前
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-subtle-sm"
+                    onClick={() => onOpenSessionManager(focusTarget)}
+                    title="将当前会话或已有会话关联到此分段"
+                  >
+                    <IconLink size={11} />
+                    关联会话
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -203,11 +338,26 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
             const isSelected = selectedStepId === step.id;
             const isCurrent = roadmap.currentStep === step.id;
             const designResearchTotal =
-              step.docCounts.plan + step.docCounts.design + step.docCounts.research + step.docCounts.report;
+              step.docCounts.plan +
+              step.docCounts.design +
+              step.docCounts.research +
+              step.docCounts.report;
+
+            const stepSessions = step.segments
+              .map((seg) => sessionsBySegment[seg.id])
+              .filter((s): s is SegmentSessionInfo => Boolean(s));
+            const runningSession =
+              stepSessions.find((s) => s.runState === 'running') ||
+              stepSessions.find((s) => s.isCurrentConversation) ||
+              stepSessions[0] ||
+              null;
+
             return (
               <div
                 key={step.id}
-                className={`spine-row status-${step.status} ${isSelected ? 'is-selected' : ''} ${isCurrent ? 'is-current' : ''}`}
+                className={`spine-row status-${step.status} ${isSelected ? 'is-selected' : ''} ${
+                  isCurrent ? 'is-current' : ''
+                }`}
               >
                 {/* Left Vertical Rail */}
                 <div className="spine-rail" aria-hidden="true">
@@ -240,7 +390,9 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                     <div className="step-card-title-row">
                       <span className="step-num mono">{String(step.id).padStart(2, '0')}</span>
                       <h3 className="step-title">{step.title}</h3>
-                      {step.milestone && <span className="milestone-badge mono">{step.milestone}</span>}
+                      {step.milestone && (
+                        <span className="milestone-badge mono">{step.milestone}</span>
+                      )}
                     </div>
                     <span className={`status-badge badge-${step.status}`}>{step.statusLabel}</span>
                   </div>
@@ -251,20 +403,28 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                   {step.segments.length > 0 && (
                     <div className="seg-pips-row">
                       <div className="seg-pips" role="list" aria-label={`步骤 ${step.id} 分段`}>
-                        {step.segments.map((seg) => (
-                          <button
-                            key={seg.id}
-                            type="button"
-                            className={`seg-pip ${SEG_STATUS_CLASS[seg.status]} ${
-                              focus?.segmentId === seg.id ? 'is-next' : ''
-                            }`}
-                            title={`${seg.id} ${seg.title} · ${seg.statusLabel}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onSelectStep(step.id, seg.id, 'overview');
-                            }}
-                          />
-                        ))}
+                        {step.segments.map((seg) => {
+                          const segSess = sessionsBySegment[seg.id];
+                          const pipTitle = segSess
+                            ? `${seg.id} ${seg.title} · ${seg.statusLabel} · 会话(${getRunStateLabel(segSess.runState, segSess.archived)}): ${segSess.title}`
+                            : `${seg.id} ${seg.title} · ${seg.statusLabel}`;
+                          return (
+                            <button
+                              key={seg.id}
+                              type="button"
+                              className={`seg-pip ${SEG_STATUS_CLASS[seg.status]} ${
+                                focus?.segmentId === seg.id ? 'is-next' : ''
+                              } ${segSess ? 'has-session' : ''} ${
+                                segSess?.runState === 'running' ? 'has-session-running' : ''
+                              } ${segSess?.isCurrentConversation ? 'is-current-conv' : ''}`}
+                              title={pipTitle}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectStep(step.id, seg.id, 'overview');
+                              }}
+                            />
+                          );
+                        })}
                       </div>
                       <span className="seg-count mono">
                         {step.counts.completed}/{step.counts.total} 段
@@ -272,9 +432,35 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                     </div>
                   )}
 
-                  {/* Footer metadata & quick Design/Research shortcut */}
+                  {/* Footer metadata, active session badge & quick Design/Research shortcut */}
                   <div className="step-card-foot">
                     <div className="step-doc-chips">
+                      {runningSession && (
+                        <button
+                          type="button"
+                          className={`micro-chip chip-session ${
+                            runningSession.runState === 'running'
+                              ? 'is-running'
+                              : runningSession.isCurrentConversation
+                                ? 'is-here'
+                                : ''
+                          }`}
+                          title={`跳转至已关联会话的分段 ${runningSession.segmentId}（共 ${stepSessions.length} 个关联会话）`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectStep(step.id, runningSession.segmentId, 'overview');
+                          }}
+                        >
+                          <IconChat size={10} />
+                          <span>
+                            {runningSession.runState === 'running'
+                              ? `${runningSession.segmentId} 运行中`
+                              : runningSession.isCurrentConversation
+                                ? `${runningSession.segmentId} 当前会话`
+                                : `会话 ${stepSessions.length}`}
+                          </span>
+                        </button>
+                      )}
                       {step.docCounts.plan > 0 && (
                         <button
                           type="button"
@@ -323,7 +509,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                           验收 {step.docCounts.report}
                         </button>
                       )}
-                      {designResearchTotal === 0 && (
+                      {designResearchTotal === 0 && !runningSession && (
                         <span className="muted-tiny">点击查看步骤详情</span>
                       )}
                     </div>

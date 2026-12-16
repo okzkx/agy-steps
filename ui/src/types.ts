@@ -15,6 +15,57 @@ export type ExtensionStatus =
   | 'partial_mitigated'
   | 'no_plan'
   | 'frozen';
+export type SessionRunState = 'running' | 'idle' | 'cancelling' | 'unknown' | 'missing';
+export type SegmentSessionSource = 'launched' | 'manual' | 'auto';
+
+export interface SegmentSessionInfo {
+  segmentId: string;
+  stepId: number;
+  conversationId: string;
+  title: string;
+  summary: string;
+  runState: SessionRunState;
+  source: SegmentSessionSource;
+  isCurrentConversation: boolean;
+  archived?: boolean;
+  updatedAt: number;
+  createdAt: number;
+}
+
+export interface ProjectConversationEntry {
+  id: string;
+  title: string;
+  summary: string;
+  runState: SessionRunState;
+  updatedAt: number;
+  isCurrentConversation: boolean;
+  boundSegmentId: string | null;
+}
+
+export interface SessionContextPayload {
+  currentConversationId: string;
+  currentConversationWorkspace: string;
+  workspaceMatchesCurrent: boolean;
+  targetProjectId: string;
+  lsApiAvailable: boolean;
+  sessionsBySegment: Record<string, SegmentSessionInfo>;
+  currentBoundSegment: {
+    stepId: number;
+    segmentId: string;
+    segmentTitle: string;
+  } | null;
+  sessionsSignature: string;
+}
+
+export interface SegmentLaunchTarget {
+  stepId: number;
+  stepTitle?: string;
+  segmentId: string;
+  segmentTitle: string;
+  planDoc?: string | null;
+  readmePath?: string | null;
+  summary?: string;
+}
 
 export interface WorkspaceEntry {
   path: string;
@@ -306,6 +357,7 @@ export interface InitialPayload {
   activeRoot: string;
   resolution: WorkspaceResolutionInfo;
   monitorState: MonitorStateInfo;
+  sessionContext?: SessionContextPayload | null;
   workspaces: WorkspaceEntry[];
   uiPrefs: UiPrefs;
   scanRoots: string[];

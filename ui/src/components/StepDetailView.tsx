@@ -1,15 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdownSafe } from '../markdown';
-import type { DocCategory, DocRef, SegmentDetail, SegmentStatus, StepDetail } from '../types';
+import { formatRelativeTime, getRunStateLabel } from '../sessionPrompt';
+import type {
+  DocCategory,
+  DocRef,
+  SegmentDetail,
+  SegmentLaunchTarget,
+  SegmentSessionInfo,
+  SegmentStatus,
+  SessionContextPayload,
+  StepDetail,
+} from '../types';
 import {
   IconArrowLeft,
   IconAttach,
   IconBook,
+  IconChat,
   IconChevronDown,
   IconChevronRight,
+  IconCopy,
   IconExternal,
   IconFile,
+  IconLink,
   IconPlay,
+  IconPlusChat,
 } from './Icons';
 
 interface StepDetailViewProps {
@@ -19,13 +33,19 @@ interface StepDetailViewProps {
   initialSubTab?: 'overview' | 'docs' | 'readme';
   focusSegmentId?: string | null;
   showBackButton: boolean;
+  sessionContext: SessionContextPayload | null;
+  launchingSegmentId: string | null;
   canMessage: boolean;
   canAttach: boolean;
+  canLaunchSession: boolean;
   onBack: () => void;
   onOpenDoc: (relPath: string, title?: string) => void;
   onOpenNativeFile: (relPath: string) => void;
   onAttachContext: (label: string, text: string) => void;
-  onSendMessage: (text: string) => void;
+  onLaunchSegmentSession: (target: SegmentLaunchTarget) => void;
+  onOpenSessionManager: (target: SegmentLaunchTarget) => void;
+  onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
+  onCopySessionTitle: (title: string) => void;
 }
 
 const DOC_GROUP_META: Array<{ key: DocCategory; label: string; badge: string }> = [
@@ -42,13 +62,19 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   initialSubTab = 'overview',
   focusSegmentId,
   showBackButton,
+  sessionContext,
+  launchingSegmentId,
   canMessage,
   canAttach,
+  canLaunchSession,
   onBack,
   onOpenDoc,
   onOpenNativeFile,
   onAttachContext,
-  onSendMessage,
+  onLaunchSegmentSession,
+  onOpenSessionManager,
+  onSendSegmentToCurrent,
+  onCopySessionTitle,
 }) => {
   const [subTab, setSubTab] = useState<'overview' | 'docs' | 'readme'>(initialSubTab);
   const [segFilter, setSegFilter] = useState<'all' | 'pending' | 'done'>('all');
@@ -73,7 +99,6 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
         focusedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 80);
     } else if (step) {
-      // Auto-expand first non-completed segment if any
       const firstOpen = step.segments.find(
         (s) => s.status === 'in_progress' || s.status === 'planned',
       );
@@ -140,14 +165,32 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   }
 
   const pendingCount = step.counts.in_progress + step.counts.planned + step.counts.partial;
+  const sessionsBySegment = sessionContext?.sessionsBySegment || {};
 
   const renderSegCard = (seg: SegmentDetail) => {
     const isOpen = expandedSegId === seg.id;
     const isFocused = focusSegmentId === seg.id;
+    const segSession: SegmentSessionInfo | null = sessionsBySegment[seg.id] || null;
+    const isLaunching = launchingSegmentId === seg.id;
     const nonLogDocs = seg.docs.filter(
       (d) => d.category !== 'log' && d.path !== seg.planDoc && d.path !== seg.guideDoc,
     );
     const logDocs = seg.docs.filter((d) => d.category === 'log');
+
+    const segTarget: SegmentLaunchTarget = {
+      stepId: step.id,
+      stepTitle: step.title,
+      segmentId: seg.id,
+      segmentTitle: seg.title,
+      planDoc: seg.planDoc,
+      readmePath: seg.readmePath,
+      summary: seg.summary,
+    };
+
+    const canPrimaryLaunch =
+      canLaunchSession &&
+      !segSession &&
+      (seg.status === 'planned' || seg.status === 'in_progress' || seg.status === 'partial');
 
     return (
       <div
@@ -155,7 +198,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
         ref={isFocused ? focusedRef : undefined}
         className={`seg-card seg-status-${seg.status} ${isOpen ? 'is-expanded' : ''} ${
           isFocused ? 'is-highlighted' : ''
-        }`}
+        } ${segSession?.isCurrentConversation ? 'is-current-session-card' : ''}`}
       >
         <button
           type="button"
@@ -167,6 +210,31 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
           </span>
           <span className="seg-id mono">{seg.id}</span>
           <span className="seg-name">{seg.title}</span>
+
+          {segSession && (
+            <span
+              className={`seg-session-mini ${
+                segSession.isCurrentConversation
+                  ? 'is-here'
+                  : segSession.runState === 'running'
+                    ? 'is-running'
+                    : segSession.runState === 'missing' || segSession.archived
+                      ? 'is-muted'
+                      : ''
+              }`}
+              title={`专属会话：${segSession.title}（${getRunStateLabel(segSession.runState, segSession.archived)}）`}
+            >
+              <IconChat size={10} />
+              <span>
+                {segSession.isCurrentConversation
+                  ? '当前会话'
+                  : segSession.runState === 'running'
+                    ? '运行中'
+                    : '已绑会话'}
+              </span>
+            </span>
+          )}
+
           <span className={`seg-badge seg-badge-${seg.status as SegmentStatus}`}>
             {seg.statusLabel}
           </span>
@@ -176,6 +244,62 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
 
         {isOpen && (
           <div className="seg-body">
+            {/* 1:1 Dedicated Session Box */}
+            {segSession && (
+              <div className={`seg-session-box run-${segSession.runState}`}>
+                <div className="seg-session-row">
+                  <span className={`session-state-pill state-${segSession.runState}`}>
+                    <i className="session-state-dot" />
+                    {getRunStateLabel(segSession.runState, segSession.archived)}
+                  </span>
+                  <span className="seg-session-title" title={segSession.title}>
+                    {segSession.title}
+                  </span>
+                  {segSession.isCurrentConversation && (
+                    <span className="session-here-pill">当前会话</span>
+                  )}
+                  {segSession.source === 'auto' && (
+                    <span className="session-source-pill">自动识别</span>
+                  )}
+                  {segSession.updatedAt > 0 && (
+                    <span className="seg-session-time muted-tiny">
+                      {formatRelativeTime(segSession.updatedAt)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="seg-session-actions">
+                  {segSession.isCurrentConversation && canMessage ? (
+                    <button
+                      type="button"
+                      className="chip-action chip-run"
+                      onClick={() => onSendSegmentToCurrent(segTarget)}
+                      title={`在当前专属会话中发送 /plan-execute ${seg.id}`}
+                    >
+                      <IconPlay size={11} /> 发施工指令
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="chip-action"
+                      onClick={() => onCopySessionTitle(segSession.title)}
+                      title="复制会话标题，便于在左侧会话列表点击切入"
+                    >
+                      <IconCopy size={11} /> 复制会话标题
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="chip-action"
+                    onClick={() => onOpenSessionManager(segTarget)}
+                    title="查看详情、改绑其他会话、重开新会话或解绑"
+                  >
+                    <IconLink size={11} /> 管理 / 换绑
+                  </button>
+                </div>
+              </div>
+            )}
+
             {seg.summary && (
               <div className="seg-kv">
                 <span className="seg-kv-label">计划</span>
@@ -191,6 +315,44 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
 
             {/* Quick action row */}
             <div className="seg-actions">
+              {canPrimaryLaunch && (
+                <button
+                  type="button"
+                  className="chip-action chip-run"
+                  disabled={isLaunching}
+                  onClick={() => onLaunchSegmentSession(segTarget)}
+                  title={`为分段 ${seg.id} 新建专属会话并发送 /plan-execute ${seg.id} + 上下文`}
+                >
+                  <IconPlusChat size={11} /> {isLaunching ? '开启中…' : '新会话施工'}
+                </button>
+              )}
+              {!segSession && (
+                <button
+                  type="button"
+                  className="chip-action"
+                  onClick={() => onOpenSessionManager(segTarget)}
+                  title="将当前会话或已有会话关联到此分段，或开启专属会话"
+                >
+                  <IconLink size={11} /> 关联会话
+                </button>
+              )}
+              {canAttach && (
+                <button
+                  type="button"
+                  className="chip-action"
+                  onClick={() =>
+                    onAttachContext(
+                      `分段 ${seg.id} ${seg.title}`,
+                      `分段 ${seg.id} ${seg.title}（状态：${seg.statusLabel}）\n摘要：${seg.summary}\n${
+                        seg.readmePath ? `README：${seg.readmePath}\n` : ''
+                      }${seg.planDoc ? `施工计划：${seg.planDoc}` : ''}`,
+                    )
+                  }
+                  title="作为上下文附带到当前对话的下一条消息"
+                >
+                  <IconAttach size={12} /> 附带到当前对话
+                </button>
+              )}
               {seg.planDoc && (
                 <button
                   type="button"
@@ -216,31 +378,6 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                   onClick={() => onOpenDoc(seg.readmePath!, `${seg.id} README`)}
                 >
                   <IconFile size={12} /> 段 README
-                </button>
-              )}
-              {canAttach && (
-                <button
-                  type="button"
-                  className="chip-action"
-                  onClick={() =>
-                    onAttachContext(
-                      `分段 ${seg.id} ${seg.title}`,
-                      `分段 ${seg.id} ${seg.title}（状态：${seg.statusLabel}）\n摘要：${seg.summary}\n${
-                        seg.readmePath ? `README：${seg.readmePath}\n` : ''
-                      }${seg.planDoc ? `施工计划：${seg.planDoc}` : ''}`,
-                    )
-                  }
-                >
-                  <IconAttach size={12} /> 带入对话
-                </button>
-              )}
-              {canMessage && (seg.status === 'planned' || seg.status === 'in_progress') && (
-                <button
-                  type="button"
-                  className="chip-action chip-run"
-                  onClick={() => onSendMessage(`/plan-execute ${seg.id}`)}
-                >
-                  <IconPlay size={11} /> 启动施工
                 </button>
               )}
             </div>

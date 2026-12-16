@@ -136,3 +136,49 @@ export const IconList: React.FC<IconProps> = ({ size = 13, className }) => (
     <path d="M3 4H13M3 8H11M3 12H9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
   </svg>
 );
+
+export const IconLink: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <path
+      d="M6.6 9.4L9.4 6.6M5.4 10.6L4.2 11.8C3.2 12.8 1.6 12.8 0.9 11.8C0.2 10.9 0.4 9.5 1.3 8.6L3.4 6.5C4.3 5.6 5.8 5.6 6.7 6.5M10.6 5.4L11.8 4.2C12.8 3.2 14.4 3.2 15.1 4.2C15.8 5.1 15.6 6.5 14.7 7.4L12.6 9.5C11.7 10.4 10.2 10.4 9.3 9.5"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const IconUnlink: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <path
+      d="M9.6 6.4L11.8 4.2C12.7 3.3 14.1 3.3 14.9 4.2C15.6 5 15.5 6.3 14.7 7.2L12.5 9.4M6.4 9.6L4.2 11.8C3.3 12.7 1.9 12.7 1.1 11.8C0.4 11 0.5 9.7 1.3 8.8L3.5 6.6M2.8 2.8L13.2 13.2"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const IconCopy: React.FC<IconProps> = ({ size = 12, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <rect x="5.2" y="5.2" width="8" height="8.4" rx="1.6" stroke="currentColor" strokeWidth="1.3" />
+    <path
+      d="M10.8 5.2V3.6C10.8 2.9 10.25 2.4 9.6 2.4H3.8C3.15 2.4 2.6 2.9 2.6 3.6V9.8C2.6 10.45 3.15 11 3.8 11H5.2"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
+export const IconPlusChat: React.FC<IconProps> = ({ size = 13, className }) => (
+  <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className}>
+    <path
+      d="M3 3.2H13C13.55 3.2 14 3.65 14 4.2V10.4C14 10.95 13.55 11.4 13 11.4H6.4L3.2 13.8V11.4H3C2.45 11.4 2 10.95 2 10.4V4.2C2 3.65 2.45 3.2 3 3.2Z"
+      stroke="currentColor"
+      strokeWidth="1.3"
+      strokeLinejoin="round"
+    />
+    <path d="M8 5.4V9.2M6.1 7.3H9.9" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+  </svg>
+);
