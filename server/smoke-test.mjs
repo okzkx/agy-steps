@@ -6,9 +6,20 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { loadStepDetail, loadStepsWorkspace, readLocalAsset, readWorkspaceDoc } from './steps-engine.mjs';
 import {
+  GitTracker,
+  buildDefaultSegmentBranch,
+  extractSegmentIdFromBranch,
+  extractSegmentIdFromMergeSubject,
+  extractTaskIdsFromCommitSubject,
+  parseMergeBodyCommits,
+} from './git-tracker.mjs';
+import {
   SegmentSessionStore,
+  buildCloseoutPrompt,
   buildConstructionPrompt,
   buildSegmentSessionTags,
   buildSegmentSessionTitle,
@@ -16,6 +27,8 @@ import {
   extractSegmentIdFromText,
   resolveWorkspaceSessions,
 } from './session-store.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -132,18 +145,61 @@ async function testSessionStoreAndAutoDiscovery() {
       planDoc: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md',
       readmePath: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md',
       summary: '整理遗留模块边界',
+      tasks: [
+        { id: '13.12.1', plan: '拆分双面不透明通道' },
+        { id: '13.12.2', plan: '校准薄壳偏置' },
+      ],
     });
-    assert.ok(prompt.startsWith('/plan-execute 13.12\n'));
+    assert.ok(
+      prompt.startsWith(
+        '/branch-execute branch=goal/13.12 .agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md\n',
+      ),
+      'Prompt must start with /branch-execute branch=goal/<N.M> <planDoc>',
+    );
+    assert.ok(prompt.includes('- 13.12.1：拆分双面不透明通道'));
+    assert.ok(prompt.includes('type(13.12.K): 摘要'));
+    assert.ok(prompt.includes('未通过 `/merge-chain` 合入主干前'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
     assert.equal(buildSegmentSessionTitle('13.12', '清理'), '施工 13.12 · 清理');
     assert.deepEqual(buildSegmentSessionTags('13.12'), ['agy-steps', 'seg:13.12']);
 
+    const closeout = buildCloseoutPrompt({
+      segmentId: '13.12',
+      segmentTitle: '双面几何阴影与法线修复',
+      stepId: 13,
+      stepTitle: '全项目分模块重构',
+      branchName: 'goal/13.12',
+      baseBranch: 'main',
+      commitSha: '0d1e9cd',
+      readmePath: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-双面/README.md',
+      stepReadmePath: '.agents/docs/开发步骤/13-全项目分模块重构/README.md',
+      roadmapDoc: '.agents/docs/开发步骤/学习目标实现步骤.md',
+    });
+    assert.ok(
+      closeout.startsWith('/merge-chain --source goal/13.12 --target main --message "feat(13.12): 双面几何阴影与法线修复"\n'),
+    );
+    assert.ok(closeout.includes('status: completed'));
+    assert.ok(closeout.includes('git branch -d goal/13.12'));
+
     const validIds = new Set(['13.11', '13.12', '13.13']);
+    assert.equal(
+      extractSegmentIdFromText('/branch-execute branch=goal/13.12 plans/x.md', validIds)?.segmentId,
+      '13.12',
+    );
+    assert.equal(
+      extractSegmentIdFromText(
+        '/branch-execute .agents/docs/开发步骤/13-重构/13.13-高光/施工计划：高光.md',
+        validIds,
+      )?.segmentId,
+      '13.13',
+    );
     assert.equal(extractSegmentIdFromText('/plan-execute 13.12', validIds)?.segmentId, '13.12');
     assert.equal(extractSegmentIdFromText('Plan Execute 13.12', validIds)?.segmentId, '13.12');
+    assert.equal(extractSegmentIdFromText('Branch Execute Goal 13.12', validIds)?.segmentId, '13.12');
     assert.equal(extractSegmentIdFromText('施工 13.13 · 验收', validIds)?.segmentId, '13.13');
     assert.equal(extractSegmentIdFromText('Antigravity 2.41 release', validIds), null);
+    assert.equal(extractSegmentIdFromText('feat(13.12.1): 阴影拆分', validIds), null);
     assert.equal(extractSegmentIdFromTags(['agy-steps', 'seg:13.11'], validIds)?.segmentId, '13.11');
 
     // 2. Strict 1:1 persistence & dismissal rules
@@ -294,7 +350,7 @@ async function testSessionStoreAndAutoDiscovery() {
       invocationNum: 0,
       conversationId: 'hook-conv-1',
       workspacePaths: [BEVY_ROOT],
-      lastUserInput: '/plan-execute 13.12',
+      lastUserInput: '/branch-execute branch=goal/13.12 .agents/docs/开发步骤/13-重构/13.12-双面/施工计划：双面.md',
     });
     let convMapJson = JSON.parse(await fs.readFile(path.join(tmpDir, 'conv-workspaces.json'), 'utf8'));
     assert.equal(convMapJson.byConversation['hook-conv-1']?.detectedSegmentId, '13.12');
@@ -310,9 +366,176 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.equal(convMapJson.byConversation['hook-conv-1']?.detectedSegmentId, '13.12');
     assert.equal(convMapJson.byConversation['hook-conv-1']?.runHint, 'idle');
 
-    console.log('[sessions] OK — prompt, 1:1 store, auto-discovery, dismissal, and hook tracking verified');
+    console.log('[sessions] OK — /branch-execute prompt, 1:1 store, auto-discovery, dismissal, and hook tracking verified');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function testGitTraceability() {
+  const validSegs = new Set(['13.10', '13.11', '13.12', '12.4']);
+
+  // 1. Unit tests for branch, task commit, and merge-chain matchers
+  assert.equal(buildDefaultSegmentBranch('13.12'), 'goal/13.12');
+  assert.equal(extractSegmentIdFromBranch('goal/13.12', validSegs)?.segmentId, '13.12');
+  assert.equal(extractSegmentIdFromBranch('step/13.11-cleanup', validSegs)?.segmentId, '13.11');
+  assert.equal(extractSegmentIdFromBranch('main', validSegs), null);
+
+  assert.deepEqual(extractTaskIdsFromCommitSubject('feat(13.12.1): 阴影命令环拆分', validSegs), ['13.12.1']);
+  assert.deepEqual(extractTaskIdsFromCommitSubject('fix(13.12.10): 第十项', validSegs), ['13.12.10']);
+  assert.deepEqual(
+    extractTaskIdsFromCommitSubject('docs(13.10): 补齐 13.10.1～13.10.4 施工记录', validSegs),
+    [],
+    'Segment-level docs range must not falsely match individual N.M.K endpoints',
+  );
+  assert.deepEqual(extractTaskIdsFromCommitSubject('chore: release v13.12.1', validSegs), []);
+
+  assert.equal(
+    extractSegmentIdFromMergeSubject('feat(13.10): 调试界面与 BRP 远程通道重构', validSegs)?.segmentId,
+    '13.10',
+  );
+  assert.equal(
+    extractSegmentIdFromMergeSubject('feat(渲染): 12.4 收官——Shadow v2 五层深度数组', validSegs)?.segmentId,
+    '12.4',
+  );
+  assert.equal(
+    extractSegmentIdFromMergeSubject('docs(开发步骤): 立案 13.12～13.15 四段计划', validSegs),
+    null,
+  );
+
+  const parsedBody = parseMergeBodyCommits(
+    '合入 2 个提交：\n  - a1b2c3d feat(13.10.1): 第一小步\n  - e4f5a6b fix(13.10.2): 第二小步\n',
+    validSegs,
+  );
+  assert.equal(parsedBody.commitCount, 2);
+  assert.equal(parsedBody.commits.length, 2);
+  assert.deepEqual(parsedBody.commits[0].taskIds, ['13.10.1']);
+
+  // 2. Non-Git directory must degrade gracefully with isGitRepo = false
+  const nonGitDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-nongit-'));
+  const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-git-'));
+  try {
+    const tracker = new GitTracker();
+    const fakeWs = {
+      found: true,
+      steps: [
+        {
+          id: 13,
+          title: '测试步骤',
+          segments: [
+            { id: '13.11', title: '已合入段', status: 'completed', taskCount: 2 },
+            { id: '13.12', title: '开发中段', status: 'in_progress', taskCount: 2 },
+            { id: '13.13', title: '未开工段', status: 'planned', taskCount: 0 },
+          ],
+        },
+      ],
+    };
+
+    const nonGitCtx = await tracker.resolveWorkspaceGitContext(nonGitDir, fakeWs);
+    assert.equal(nonGitCtx.isGitRepo, false);
+    assert.deepEqual(nonGitCtx.segmentsById, {});
+
+    // 3. Synthetic Git repo with 13.11 merge-chain + 13.12 active branch & N.M.K commits
+    const git = (args) =>
+      execFileAsync('git', args, { cwd: repoDir, windowsHide: true, encoding: 'utf8' });
+    await git(['init', '-b', 'main']);
+    await git(['config', 'user.name', 'Test User']);
+    await git(['config', 'user.email', 'test@example.com']);
+    await fs.writeFile(path.join(repoDir, 'README.md'), 'init\n', 'utf8');
+    await git(['add', 'README.md']);
+    await git(['commit', '-m', 'chore: initial commit']);
+
+    // Segment 13.11 merged via --no-ff merge-chain commit
+    await git(['switch', '-c', 'goal/13.11']);
+    await fs.writeFile(path.join(repoDir, 'a.txt'), '13.11.1\n', 'utf8');
+    await git(['add', 'a.txt']);
+    await git(['commit', '-m', 'feat(13.11.1): 完成 13.11 第一小步']);
+    const { stdout: sha111 } = await git(['rev-parse', '--short', 'HEAD']);
+    await fs.writeFile(path.join(repoDir, 'b.txt'), '13.11.2\n', 'utf8');
+    await git(['add', 'b.txt']);
+    await git(['commit', '-m', 'test(13.11.2): 完成 13.11 第二小步']);
+    const { stdout: sha112 } = await git(['rev-parse', '--short', 'HEAD']);
+
+    await git(['switch', 'main']);
+    await git([
+      'merge',
+      '--no-ff',
+      'goal/13.11',
+      '-m',
+      'feat(13.11): 已合入段收官',
+      '-m',
+      `合入 2 个提交：\n  - ${sha111.trim()} feat(13.11.1): 完成 13.11 第一小步\n  - ${sha112.trim()} test(13.11.2): 完成 13.11 第二小步`,
+    ]);
+    await git(['branch', '-d', 'goal/13.11']);
+
+    // Segment 13.12 active branch with 1 committed small step and 1 pending
+    await git(['switch', '-c', 'goal/13.12']);
+    await fs.writeFile(path.join(repoDir, 'c.txt'), '13.12.1\n', 'utf8');
+    await git(['add', 'c.txt']);
+    await git(['commit', '-m', 'feat(13.12.1): 完成 13.12 第一小步']);
+
+    const gitCtx = await tracker.resolveWorkspaceGitContext(repoDir, fakeWs);
+    assert.equal(gitCtx.isGitRepo, true);
+    assert.equal(gitCtx.currentBranch, 'goal/13.12');
+    assert.equal(gitCtx.baseBranch, 'main');
+    assert.equal(gitCtx.segmentsById['13.11']?.mergeCommit?.commitCount, 2);
+    assert.equal(gitCtx.segmentsById['13.11']?.branchName, null);
+    assert.equal(gitCtx.segmentsById['13.11']?.awaitingMerge, false);
+    assert.equal(gitCtx.segmentsById['13.11']?.matchedTaskCount, 2);
+    assert.equal(gitCtx.segmentsById['13.12']?.branchName, 'goal/13.12');
+    assert.equal(gitCtx.segmentsById['13.12']?.isCurrent, true);
+    assert.equal(gitCtx.segmentsById['13.12']?.awaitingMerge, true);
+    assert.equal(gitCtx.segmentsById['13.12']?.aheadCount, 1);
+    assert.equal(gitCtx.segmentsById['13.12']?.matchedTaskCount, 1);
+    assert.equal(gitCtx.segmentsById['13.13'], undefined, 'Unstarted segment without Git trace stays clean');
+
+    const enriched = await tracker.enrichStepDetailWithGit(repoDir, {
+      id: 13,
+      status: 'in_progress',
+      statusLabel: '施工中',
+      segments: [
+        {
+          id: '13.11',
+          status: 'completed',
+          statusLabel: '收官',
+          tasks: [
+            { id: '13.11.1', plan: 'p1', result: '', docPath: null, docLabel: '' },
+            { id: '13.11.2', plan: 'p2', result: '', docPath: null, docLabel: '' },
+          ],
+        },
+        {
+          id: '13.12',
+          status: 'completed',
+          statusLabel: '已收官',
+          tasks: [
+            { id: '13.12.1', plan: 'p1', result: '', docPath: null, docLabel: '' },
+            { id: '13.12.2', plan: 'p2', result: '', docPath: null, docLabel: '' },
+          ],
+        },
+      ],
+    });
+    assert.equal(enriched.segments[0].git.mergeCommit.commits.length, 2);
+    assert.equal(enriched.segments[0].git.awaitingMerge, false);
+    assert.equal(enriched.segments[0].tasks[0].commits.length, 1);
+    assert.equal(enriched.segments[0].tasks[1].commits.length, 1);
+    assert.equal(enriched.segments[1].status, 'completed', 'Markdown status must remain authoritative');
+    assert.equal(enriched.segments[1].git.awaitingMerge, true, 'Unmerged non-main branch must be flagged as read-only reference');
+    assert.equal(enriched.segments[1].git.branchCommits.length, 1);
+    assert.equal(enriched.segments[1].tasks[0].commits.length, 1);
+    assert.equal(enriched.segments[1].tasks[0].commits[0].onBranch, 'goal/13.12');
+    assert.equal(enriched.segments[1].tasks[1].commits.length, 0);
+
+    // 4. Real bevy workspace traceability check (13.10 merge-chain + 4 tasks)
+    const bevyStep13 = await loadStepDetail(BEVY_ROOT, 13);
+    const bevyStep13Git = await tracker.enrichStepDetailWithGit(BEVY_ROOT, bevyStep13);
+    const seg1310 = bevyStep13Git.segments.find((s) => s.id === '13.10');
+    assert.ok(seg1310?.git?.mergeCommit?.shortSha, 'bevy 13.10 should trace its merge-chain commit');
+    assert.equal(seg1310.git.matchedTaskCount, 4, 'bevy 13.10 should trace all 4 N.M.K commits');
+
+    console.log('[git] OK — branch, merge-chain, 1:1 N.M.K commits, and non-Git graceful degradation verified');
+  } finally {
+    await fs.rm(nonGitDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -350,6 +573,7 @@ async function testMcpServerRoundtrip() {
     assert.equal(res.structuredContent?.workspace?.found, true);
     assert.equal(res.structuredContent?.workspace?.steps?.length, 15);
     assert.ok(res.structuredContent?.sessionContext, 'open_steps_view must return sessionContext');
+    assert.equal(res.structuredContent?.gitContext?.isGitRepo, true, 'open_steps_view must return gitContext');
 
     const detailRes = await client.callTool({
       name: 'steps_get_step_detail',
@@ -357,6 +581,9 @@ async function testMcpServerRoundtrip() {
     });
     assert.notEqual(detailRes.isError, true);
     assert.equal(detailRes.structuredContent?.step?.segments?.length, 16);
+    const mcpSeg1310 = detailRes.structuredContent?.step?.segments?.find((s) => s.id === '13.10');
+    assert.ok(mcpSeg1310?.git?.mergeCommit?.shortSha, 'MCP step detail must include merge-chain trace');
+    assert.equal(mcpSeg1310?.tasks?.[0]?.commits?.length, 1, 'MCP step detail must include N.M.K commits');
 
     const probe = await client.callTool({
       name: 'steps_resolve_active',
@@ -365,6 +592,7 @@ async function testMcpServerRoundtrip() {
     assert.notEqual(probe.isError, true);
     assert.ok(probe.structuredContent?.monitorState?.stepsSignature);
     assert.ok(probe.structuredContent?.sessionContext?.sessionsSignature);
+    assert.ok(probe.structuredContent?.gitContext?.gitSignature);
 
     // Bind & unbind segment session roundtrip
     const bindRes = await client.callTool({
@@ -414,5 +642,6 @@ async function testMcpServerRoundtrip() {
 
 await testEngineDirect();
 await testSessionStoreAndAutoDiscovery();
+await testGitTraceability();
 await testMcpServerRoundtrip();
 console.log('ALL SMOKE TESTS PASSED');

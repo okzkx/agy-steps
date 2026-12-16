@@ -1407,6 +1407,7 @@ export async function loadStepsWorkspace(workspaceRoot) {
           summary: seg.summary,
           planDoc: seg.planDoc || s.docs.find((d) => d.category === 'plan')?.path || null,
           readmeDoc: seg.readmePath || s.readmePath,
+          tasks: (seg.tasks || []).map((t) => ({ id: t.id, plan: t.plan })),
         };
         break;
       }
@@ -1427,6 +1428,7 @@ export async function loadStepsWorkspace(workspaceRoot) {
             summary: seg.summary,
             planDoc: seg.planDoc || s.docs.find((d) => d.category === 'plan')?.path || null,
             readmeDoc: seg.readmePath || s.readmePath,
+            tasks: (seg.tasks || []).map((t) => ({ id: t.id, plan: t.plan })),
           };
           break outer;
         }

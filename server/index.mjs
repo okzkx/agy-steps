@@ -25,6 +25,7 @@ import {
   scanSubfolders,
 } from './steps-engine.mjs';
 import { StepsMonitor } from './steps-monitor.mjs';
+import { GitTracker } from './git-tracker.mjs';
 import {
   ConversationServiceClient,
   SegmentSessionStore,
@@ -52,6 +53,7 @@ const resolvedDataDir = dataDir
 const stateStore = new StateStore(resolvedDataDir);
 const sessionStore = new SegmentSessionStore(resolvedDataDir);
 const convClient = new ConversationServiceClient();
+const gitTracker = new GitTracker();
 const stepsMonitor = new StepsMonitor();
 const transcriptInferenceCache = new Map();
 const convProjectIdCache = new Map();
@@ -71,6 +73,12 @@ function cacheWorkspaceSegments(rootPath, stepsSignature, wsData) {
         id: g.id,
         title: g.title,
         status: g.status,
+        taskCount:
+          typeof g.taskCount === 'number'
+            ? g.taskCount
+            : Array.isArray(g.tasks)
+              ? g.tasks.length
+              : 0,
       })),
     })),
   });
@@ -755,18 +763,29 @@ registerAppTool(
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
       cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
-      const { sessionContext } = await buildSessionContextForWorkspace(activeRoot, data, extra, {
-        convMeta,
-        convMap,
-      });
+      const [{ sessionContext }, gitContext] = await Promise.all([
+        buildSessionContextForWorkspace(activeRoot, data, extra, {
+          convMeta,
+          convMap,
+        }),
+        gitTracker.resolveWorkspaceGitContext(activeRoot, data, { forceRefresh: true }),
+      ]);
 
       const boundSessionCount = Object.keys(sessionContext.sessionsBySegment || {}).length;
+      const activeGitBranchSeg = gitContext?.isGitRepo
+        ? Object.values(gitContext.segmentsById || {}).find((g) => g.awaitingMerge && g.isCurrent) ||
+          Object.values(gitContext.segmentsById || {}).find((g) => g.awaitingMerge) ||
+          Object.values(gitContext.segmentsById || {}).find((g) => g.isCurrent)
+        : null;
       const summary = data.found
         ? [
             `已打开开发步骤面板：${data.roadmap.project}（${activeRoot}）`,
             `步骤进度：${data.stats.completedSteps}/${data.stats.totalSteps} 已完成 · ${data.stats.inProgressSteps} 进行中 · ${data.stats.plannedSteps} 已计划（分段 ${data.stats.completedSegments}/${data.stats.totalSegments}）`,
             data.stats.nextFocus
               ? `下一推进段：${data.stats.nextFocus.segmentId} ${data.stats.nextFocus.segmentTitle}`
+              : '',
+            activeGitBranchSeg
+              ? `关联未合入分支：${activeGitBranchSeg.branchName}（分段 ${activeGitBranchSeg.segmentId}${activeGitBranchSeg.aheadCount > 0 ? `，领先 ${gitContext.baseBranch || '主干'} ${activeGitBranchSeg.aheadCount} 笔提交，待 /merge-chain` : ''}）`
               : '',
             boundSessionCount > 0 ? `已关联施工会话：${boundSessionCount} 个分段` : '',
             `待修复清单：${data.stats.openFixes} 项未修复（${data.stats.partialFixes} 部分闭环，${data.stats.closedFixes} 已关闭）`,
@@ -782,6 +801,7 @@ registerAppTool(
           resolution,
           monitorState,
           sessionContext,
+          gitContext,
           workspaces,
           uiPrefs: state.uiPrefs,
           scanRoots: state.scanRoots,
@@ -833,6 +853,7 @@ server.registerTool(
       const targetRoot = (watchRootPath && (await resolveDirectory(watchRootPath))) || activeRoot;
       let monitorState = null;
       let sessionContext = null;
+      let gitContext = null;
       if (targetRoot) {
         const found = await discoverStepsRoot(targetRoot);
         const watchDirs = [];
@@ -852,16 +873,22 @@ server.registerTool(
             targetRoot,
             monitorState.stepsSignature,
           );
-          const resolved = await buildSessionContextForWorkspace(targetRoot, lightWs, extra, {
-            convMeta,
-            convMap,
-            forceRefresh: Boolean(forceCheck),
-          });
+          const [resolved, resolvedGit] = await Promise.all([
+            buildSessionContextForWorkspace(targetRoot, lightWs, extra, {
+              convMeta,
+              convMap,
+              forceRefresh: Boolean(forceCheck),
+            }),
+            gitTracker.resolveWorkspaceGitContext(targetRoot, lightWs, {
+              forceRefresh: Boolean(forceCheck),
+            }),
+          ]);
           sessionContext = resolved.sessionContext;
+          gitContext = resolvedGit;
         }
       }
 
-      return appResult({ activeRoot, resolution, monitorState, sessionContext });
+      return appResult({ activeRoot, resolution, monitorState, sessionContext, gitContext });
     } catch (err) {
       return appError(err);
     }
@@ -891,17 +918,23 @@ server.registerTool(
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
       cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
-      const { sessionContext } = await buildSessionContextForWorkspace(activeRoot, data, extra, {
-        convMeta,
-        convMap,
-        forceRefresh: !isLight,
-      });
+      const [{ sessionContext }, gitContext] = await Promise.all([
+        buildSessionContextForWorkspace(activeRoot, data, extra, {
+          convMeta,
+          convMap,
+          forceRefresh: !isLight,
+        }),
+        gitTracker.resolveWorkspaceGitContext(activeRoot, data, {
+          forceRefresh: !isLight,
+        }),
+      ]);
 
       return appResult({
         activeRoot,
         resolution,
         monitorState,
         sessionContext,
+        gitContext,
         ...(isLight ? {} : { workspaces }),
         uiPrefs: state.uiPrefs,
         scanRoots: state.scanRoots,
@@ -976,7 +1009,8 @@ server.registerTool(
   },
   async ({ rootPath, stepId }) => {
     try {
-      const step = await loadStepDetail(rootPath, stepId);
+      const rawStep = await loadStepDetail(rootPath, stepId);
+      const step = await gitTracker.enrichStepDetailWithGit(rootPath, rawStep);
       return appResult({ step });
     } catch (err) {
       return appError(err);
@@ -1213,6 +1247,15 @@ server.registerTool(
       planDoc: z.string().nullable().optional(),
       readmePath: z.string().nullable().optional(),
       summary: z.string().optional(),
+      branchName: z.string().optional(),
+      tasks: z
+        .array(
+          z.object({
+            id: z.string(),
+            plan: z.string().optional(),
+          }),
+        )
+        .optional(),
       prompt: z.string().optional(),
       previousConversationId: z.string().optional(),
     }),
@@ -1249,6 +1292,8 @@ server.registerTool(
           planDoc: args.planDoc || null,
           readmePath: args.readmePath || null,
           summary: args.summary || '',
+          branchName: args.branchName || '',
+          tasks: args.tasks || [],
         });
 
       const created = await convClient.createConversation({

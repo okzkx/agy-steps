@@ -65,13 +65,18 @@ async function main() {
     const s = String(text || '').trim();
     if (!s) return '';
     const patterns = [
-      /\/plan-execute\s+(\d+\.\d+)\b/i,
-      /\bplan[\s_-]+execute\s+(\d+\.\d+)\b/i,
-      /(?:施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)\b/i,
+      /\/branch-execute\b[^\r\n]*?\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i,
+      /\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i,
+      /\/branch-execute\b[^\r\n]*?(?:[\/\\](\d+\.\d+)-|(?:^|[\s:：#])(\d+\.\d+)(?!\.\d)\b)/i,
+      /\/plan-execute\s+(\d+\.\d+)(?!\.\d)\b/i,
+      /\b(?:branch|plan)[\s_-]+execute\b[^\r\n]*?(?:goal\/|step\/|中步骤\s*|分段\s*|段\s*)?(\d+\.\d+)(?!\.\d)\b/i,
+      /\b(?:goal|step)\/(\d+\.\d+)(?!\.\d)\b/i,
+      /(?:中步骤（分段）|中步骤|施工分段|施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)(?!\.\d)\b/i,
     ];
     for (const re of patterns) {
       const m = s.match(re);
-      if (m && m[1]) return m[1];
+      const hit = m ? m[1] || m[2] : '';
+      if (hit) return hit;
     }
     return '';
   };

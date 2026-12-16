@@ -37,6 +37,11 @@ export function buildSegmentSessionTags(segmentId) {
   return id ? ['agy-steps', `seg:${id}`] : ['agy-steps'];
 }
 
+export function buildDefaultSegmentBranch(segmentId) {
+  const id = String(segmentId || '').trim();
+  return id ? `goal/${id}` : '';
+}
+
 export function buildConstructionPrompt({
   segmentId,
   segmentTitle,
@@ -45,14 +50,109 @@ export function buildConstructionPrompt({
   planDoc,
   readmePath,
   summary,
+  branchName,
+  tasks,
 }) {
-  const lines = [`/plan-execute ${segmentId}`];
+  const segId = String(segmentId || '').trim();
+  const branch = String(branchName || '').trim() || buildDefaultSegmentBranch(segId);
+  const headParts = ['/branch-execute'];
+  if (branch) headParts.push(`branch=${branch}`);
+  if (planDoc) headParts.push(planDoc);
+
+  const lines = [headParts.join(' ')];
   lines.push('');
   const stepPart = stepTitle ? `步骤 ${stepId}：${stepTitle}` : `步骤 ${stepId}`;
-  lines.push(`施工分段：${segmentId} ${segmentTitle || ''}（${stepPart}）`.trim());
+  lines.push(`中步骤（分段）：${segId} ${segmentTitle || ''}（${stepPart}）`.trim());
   if (planDoc) lines.push(`施工计划：${planDoc}`);
   if (readmePath) lines.push(`段 README：${readmePath}`);
   if (summary) lines.push(`目标摘要：${summary}`);
+
+  const cleanTasks = Array.isArray(tasks)
+    ? tasks
+        .filter((t) => t && typeof t.id === 'string' && t.id.trim())
+        .map((t) => ({ id: t.id.trim(), plan: String(t.plan || '').trim() }))
+    : [];
+
+  lines.push('');
+  if (cleanTasks.length > 0) {
+    lines.push(`小步骤拆解（共 ${cleanTasks.length} 步，每小步 1:1 对应一笔独立验收后的提交）：`);
+    for (const t of cleanTasks) {
+      lines.push(t.plan ? `- ${t.id}：${t.plan}` : `- ${t.id}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('执行与提交规范：');
+  lines.push(
+    `1. 本中步骤 ${segId} 对应独立任务分支 \`${branch}\`（若项目有既有分支命名规范则优先遵循，同名分支已存在则直接接续）。`,
+  );
+  lines.push(
+    `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 同步本步记录 → 立即单笔提交」闭环推进，提交标题统一使用 \`type(${segId}.K): 摘要\`（如 \`feat(${segId}.1): ...\`），确保任意小步可配合 \`/merge-chain\` 截断合入。`,
+  );
+  lines.push(
+    '3. 仅在任务分支完成本地提交，不默认推送、不并回主干；未通过 `/merge-chain` 合入主干前，段/步骤 README 与路线图保持进行中（不提前标完结），待合入主干时再流转为收官。',
+  );
+  return lines.join('\n');
+}
+
+export function buildMergeChainCommand({
+  branchName,
+  commitSha,
+  baseBranch = 'main',
+  segmentId,
+  segmentTitle = '',
+}) {
+  const target = String(baseBranch || 'main').trim() || 'main';
+  const title = String(segmentTitle || '').trim();
+  const msg = title ? `feat(${segmentId}): ${title}` : `feat(${segmentId}): 收官合入`;
+  return `/merge-chain --source ${branchName} --commit ${commitSha} --target ${target} --message "${msg}"`;
+}
+
+export function buildCloseoutPrompt({
+  segmentId,
+  segmentTitle = '',
+  stepId,
+  stepTitle = '',
+  branchName,
+  baseBranch = 'main',
+  commitSha = '',
+  readmePath = '',
+  stepReadmePath = '',
+  roadmapDoc = '',
+  planDoc = '',
+}) {
+  const segId = String(segmentId || '').trim();
+  const title = String(segmentTitle || '').trim();
+  const sourceBranch = String(branchName || '').trim() || buildDefaultSegmentBranch(segId);
+  const targetBranch = String(baseBranch || 'main').trim() || 'main';
+  const msg = title ? `feat(${segId}): ${title}` : `feat(${segId}): 收官合入`;
+
+  const lines = [
+    `/merge-chain --source ${sourceBranch} --target ${targetBranch} --message "${msg}"`,
+    '',
+    `请对中步骤（分段）${segId}${title ? ` ${title}` : ''}${
+      stepId != null ? `（步骤 ${stepId}${stepTitle ? `：${stepTitle}` : ''}）` : ''
+    }执行正式收官并合入主干：`,
+    `- 源分支：${sourceBranch} → 目标主干：${targetBranch}${
+      commitSha ? `（当前分支最新提交：${commitSha}）` : ''
+    }`,
+  ];
+  if (readmePath) lines.push(`- 段 README：${readmePath}`);
+  if (stepReadmePath) lines.push(`- 步骤 README：${stepReadmePath}`);
+  if (roadmapDoc) lines.push(`- 路线图：${roadmapDoc}`);
+  if (planDoc) lines.push(`- 施工计划：${planDoc}`);
+
+  lines.push('');
+  lines.push('收官执行步骤（顺序执行）：');
+  lines.push(
+    `1. **流转文档为正式收官状态**：确认当前位于任务分支 \`${sourceBranch}\`，同步更新段 README、步骤 README、路线图（含顶部 \`agy-steps/v1\` YAML Frontmatter 的 \`status: completed\` / \`status_label: 收官\` 及路线图 \`next_segment\` 指针）与施工计划头部；若文档有改动则在 \`${sourceBranch}\` 上提交 \`docs(${segId}): 同步段/步骤/路线图收官状态\`（若文档已是收官态且工作区干净，直接跳过本步）。`,
+  );
+  lines.push(
+    `2. **执行 \`/merge-chain\` 合入主干**：以 \`${sourceBranch}\` 最新提交为 \`--commit\`，按 \`/merge-chain\` 技能先 \`--dry-run\` 校验，再将整段提交链灯笼合入 \`${targetBranch}\`（合并标题 \`${msg}\`）。`,
+  );
+  lines.push(
+    `3. **清理临时分支**：合入成功后确认 \`${sourceBranch}\` 已推进到合并端点，安全删除临时分支 \`git branch -d ${sourceBranch}\`，让开发步骤面板自动刷新为「收官」并关联该次 \`/merge-chain\` 合并提交。`,
+  );
   return lines.join('\n');
 }
 
@@ -73,17 +173,22 @@ export function extractSegmentIdFromText(text, validSegmentIds) {
   if (!s) return null;
 
   const patterns = [
-    { re: /\/plan-execute\s+(\d+\.\d+)\b/i, confidence: 95 },
-    { re: /\bplan[\s_-]+execute\s+(\d+\.\d+)\b/i, confidence: 90 },
-    { re: /(?:施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)\b/i, confidence: 85 },
-    { re: /^\[?(\d+\.\d+)\]?(?:\s*[·\-—:：]|\s+)/, confidence: 80 },
+    { re: /\/branch-execute\b[^\r\n]*?\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 98 },
+    { re: /\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 96 },
+    { re: /\/branch-execute\b[^\r\n]*?(?:[\/\\](\d+\.\d+)-|(?:^|[\s:：#])(\d+\.\d+)(?!\.\d)\b)/i, confidence: 95 },
+    { re: /\/plan-execute\s+(\d+\.\d+)(?!\.\d)\b/i, confidence: 95 },
+    { re: /\b(?:branch|plan)[\s_-]+execute\b[^\r\n]*?(?:goal\/|step\/|中步骤\s*|分段\s*|段\s*)?(\d+\.\d+)(?!\.\d)\b/i, confidence: 90 },
+    { re: /\b(?:goal|step)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 88 },
+    { re: /(?:中步骤（分段）|中步骤|施工分段|施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)(?!\.\d)\b/i, confidence: 85 },
+    { re: /^\[?(\d+\.\d+)(?!\.\d)\]?(?:\s*[·\-—:：]|\s+)/, confidence: 80 },
   ];
 
   for (const { re, confidence } of patterns) {
     const m = s.match(re);
-    if (m && m[1]) {
-      if (!validSegmentIds || validSegmentIds.has(m[1])) {
-        return { segmentId: m[1], confidence };
+    const segId = m ? m[1] || m[2] : '';
+    if (segId) {
+      if (!validSegmentIds || validSegmentIds.has(segId)) {
+        return { segmentId: segId, confidence };
       }
     }
   }
