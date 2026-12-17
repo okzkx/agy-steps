@@ -592,43 +592,78 @@ async function parseStepDirectory(stepFolder, stepsRootAbs, rootPath) {
       return ma - mb;
     });
 
+  const parseInlineSegment = (s) => {
+    const planDoc = s.plan_doc ? resolveRelPathSafe(stepDir, s.plan_doc, rootPath) : null;
+    return {
+      id: String(s.id || ''),
+      stepId,
+      folder: null,
+      title: String(s.title || ''),
+      status: normalizeSegmentStatus(s.status, s.status_label),
+      statusLabel: String(s.status_label || s.status || '待开工'),
+      summary: String(s.summary || ''),
+      resultSummary: String(s.result_summary || ''),
+      promotedTo: '',
+      readmePath: null,
+      planDoc,
+      guideDoc: null,
+      tasks: [],
+      docs: planDoc
+        ? [
+            {
+              id: planDoc,
+              title: cleanDocTitle(path.basename(planDoc)),
+              path: planDoc,
+              category: 'plan',
+              stepIds: [stepId],
+              segmentId: String(s.id || ''),
+              scope: 'step',
+            },
+          ]
+        : [],
+    };
+  };
+
+  const compareSegmentIds = (aId, bId) => {
+    const pa = String(aId || '')
+      .split('.')
+      .map((x) => parseInt(x, 10));
+    const pb = String(bId || '')
+      .split('.')
+      .map((x) => parseInt(x, 10));
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i += 1) {
+      const va = Number.isFinite(pa[i]) ? pa[i] : 0;
+      const vb = Number.isFinite(pb[i]) ? pb[i] : 0;
+      if (va !== vb) return va - vb;
+    }
+    return String(aId || '').localeCompare(String(bId || ''));
+  };
+
   let segments = [];
-  if (segFolders.length > 0) {
-    segments = await Promise.all(
-      segFolders.map((sf) => parseSegmentDirectory(stepId, stepDir, sf, rootPath)),
-    );
-  } else if (Array.isArray(fm.segments) && fm.segments.length > 0) {
-    segments = fm.segments.map((s) => {
-      const planDoc = s.plan_doc ? resolveRelPathSafe(stepDir, s.plan_doc, rootPath) : null;
-      return {
-        id: String(s.id || ''),
-        stepId,
-        folder: null,
-        title: String(s.title || ''),
-        status: normalizeSegmentStatus(s.status, s.status_label),
-        statusLabel: String(s.status_label || s.status || '待开工'),
-        summary: String(s.summary || ''),
-        resultSummary: String(s.result_summary || ''),
-        promotedTo: '',
-        readmePath: null,
-        planDoc,
-        guideDoc: null,
-        tasks: [],
-        docs: planDoc
-          ? [
-              {
-                id: planDoc,
-                title: cleanDocTitle(path.basename(planDoc)),
-                path: planDoc,
-                category: 'plan',
-                stepIds: [stepId],
-                segmentId: String(s.id || ''),
-                scope: 'step',
-              },
-            ]
-          : [],
-      };
-    });
+  if (segFolders.length > 0 || (Array.isArray(fm.segments) && fm.segments.length > 0)) {
+    const byId = new Map();
+    if (Array.isArray(fm.segments)) {
+      for (const s of fm.segments) {
+        const inlineSeg = parseInlineSegment(s);
+        if (inlineSeg.id) {
+          byId.set(inlineSeg.id, inlineSeg);
+        }
+      }
+    }
+    if (segFolders.length > 0) {
+      const folderSegs = await Promise.all(
+        segFolders.map((sf) => parseSegmentDirectory(stepId, stepDir, sf, rootPath)),
+      );
+      for (const folderSeg of folderSegs) {
+        const inlineFallback = byId.get(folderSeg.id);
+        if (inlineFallback && !folderSeg.planDoc && inlineFallback.planDoc) {
+          folderSeg.planDoc = inlineFallback.planDoc;
+        }
+        byId.set(folderSeg.id, folderSeg);
+      }
+    }
+    segments = Array.from(byId.values()).sort((a, b) => compareSegmentIds(a.id, b.id));
   } else {
     const fallbackSegs = parseStepOrderTableFallback(body, stepDir, rootPath);
     segments = fallbackSegs.map((s) => ({
