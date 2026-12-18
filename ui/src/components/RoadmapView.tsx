@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   buildDefaultSegmentBranch,
   buildMergeChainCommand,
@@ -23,6 +23,7 @@ import {
   IconBranch,
   IconChat,
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconCommit,
   IconCopy,
@@ -72,6 +73,10 @@ const SEG_STATUS_CLASS: Record<SegmentStatus, string> = {
   promoted: 'pip-promoted',
 };
 
+type SpineEntry =
+  | { kind: 'step'; step: StepOverview }
+  | { kind: 'completed_group'; groupKey: string; steps: StepOverview[] };
+
 export const RoadmapView: React.FC<RoadmapViewProps> = ({
   roadmap,
   stats,
@@ -96,10 +101,63 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   onCopyMergeChain,
   onCloseoutSegment,
 }) => {
+  const [expandedCompletedGroups, setExpandedCompletedGroups] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  useEffect(() => {
+    setExpandedCompletedGroups({});
+  }, [roadmap.project, roadmap.roadmapDoc]);
+
   const filteredSteps = useMemo(() => {
     if (filter === 'all') return steps;
     return steps.filter((s) => s.status === filter);
   }, [steps, filter]);
+
+  const hasNonCompletedSteps = useMemo(
+    () => filteredSteps.some((s) => s.status !== 'completed'),
+    [filteredSteps],
+  );
+
+  const shouldFoldCompleted = filter === 'all' && hasNonCompletedSteps;
+
+  const spineEntries = useMemo<SpineEntry[]>(() => {
+    if (!shouldFoldCompleted) {
+      return filteredSteps.map((step) => ({ kind: 'step', step }));
+    }
+    const entries: SpineEntry[] = [];
+    let completedRun: StepOverview[] = [];
+
+    const flushRun = () => {
+      if (completedRun.length === 0) return;
+      const firstId = completedRun[0].id;
+      const lastId = completedRun[completedRun.length - 1].id;
+      entries.push({
+        kind: 'completed_group',
+        groupKey: `${firstId}-${lastId}`,
+        steps: completedRun,
+      });
+      completedRun = [];
+    };
+
+    for (const step of filteredSteps) {
+      if (step.status === 'completed') {
+        completedRun.push(step);
+      } else {
+        flushRun();
+        entries.push({ kind: 'step', step });
+      }
+    }
+    flushRun();
+    return entries;
+  }, [filteredSteps, shouldFoldCompleted]);
+
+  const toggleCompletedGroup = (groupKey: string) => {
+    setExpandedCompletedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  };
 
   const donePct =
     stats.totalSegments > 0
@@ -502,238 +560,311 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
         {filteredSteps.length === 0 ? (
           <div className="empty-box">当前筛选条件下没有匹配步骤</div>
         ) : (
-          filteredSteps.map((step, idx) => {
-            const isSelected = selectedStepId === step.id;
-            const isCurrent = roadmap.currentStep === step.id;
-            const designResearchTotal =
-              step.docCounts.plan +
-              step.docCounts.design +
-              step.docCounts.research +
-              step.docCounts.report;
+          spineEntries.map((entry, entryIdx) => {
+            const hasNextEntry = entryIdx < spineEntries.length - 1;
 
-            const stepSessions = step.segments
-              .map((seg) => sessionsBySegment[seg.id])
-              .filter((s): s is SegmentSessionInfo => Boolean(s));
-            const runningSession =
-              stepSessions.find((s) => s.runState === 'running') ||
-              stepSessions.find((s) => s.isCurrentConversation) ||
-              stepSessions[0] ||
-              null;
+            const renderStepRow = (step: StepOverview, hasNext: boolean) => {
+              const isSelected = selectedStepId === step.id;
+              const isCurrent = roadmap.currentStep === step.id;
+              const designResearchTotal =
+                step.docCounts.plan +
+                step.docCounts.design +
+                step.docCounts.research +
+                step.docCounts.report;
 
-            const stepGitBranches = step.segments
-              .map((seg) => gitSegmentsById[seg.id])
-              .filter((g): g is SegmentGitSummary => Boolean(g?.branchName));
-            const primaryGitBranch =
-              stepGitBranches.find((g) => g.isCurrent) ||
-              stepGitBranches.find((g) => !g.merged) ||
-              null;
-            const mergedChainCount = step.segments.reduce(
-              (acc, seg) => acc + (gitSegmentsById[seg.id]?.mergeCommit ? 1 : 0),
-              0,
-            );
+              const stepSessions = step.segments
+                .map((seg) => sessionsBySegment[seg.id])
+                .filter((s): s is SegmentSessionInfo => Boolean(s));
+              const runningSession =
+                stepSessions.find((s) => s.runState === 'running') ||
+                stepSessions.find((s) => s.isCurrentConversation) ||
+                stepSessions[0] ||
+                null;
+
+              const stepGitBranches = step.segments
+                .map((seg) => gitSegmentsById[seg.id])
+                .filter((g): g is SegmentGitSummary => Boolean(g?.branchName));
+              const primaryGitBranch =
+                stepGitBranches.find((g) => g.isCurrent) ||
+                stepGitBranches.find((g) => !g.merged) ||
+                null;
+              const mergedChainCount = step.segments.reduce(
+                (acc, seg) => acc + (gitSegmentsById[seg.id]?.mergeCommit ? 1 : 0),
+                0,
+              );
+
+              return (
+                <div
+                  key={step.id}
+                  className={`spine-row status-${step.status} ${isSelected ? 'is-selected' : ''} ${
+                    isCurrent ? 'is-current' : ''
+                  }`}
+                >
+                  {/* Left Vertical Rail */}
+                  <div className="spine-rail" aria-hidden="true">
+                    <span className={`spine-node node-${step.status}`}>
+                      {step.status === 'completed' ? (
+                        <IconCheck size={10} />
+                      ) : step.status === 'in_progress' ? (
+                        <span className="node-inner-dot" />
+                      ) : (
+                        <span className="node-hollow" />
+                      )}
+                    </span>
+                    {hasNext && <span className="spine-line" />}
+                  </div>
+
+                  {/* Step Card */}
+                  <article
+                    className="step-card"
+                    onClick={() => onSelectStep(step.id, undefined, 'overview')}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectStep(step.id, undefined, 'overview');
+                      }
+                    }}
+                  >
+                    <div className="step-card-head">
+                      <div className="step-card-title-row">
+                        <span className="step-num mono">{String(step.id).padStart(2, '0')}</span>
+                        <h3 className="step-title">{step.title}</h3>
+                        {step.milestone && (
+                          <span className="milestone-badge mono">{step.milestone}</span>
+                        )}
+                      </div>
+                      <span className={`status-badge badge-${step.status}`}>{step.statusLabel}</span>
+                    </div>
+
+                    <p className="step-summary">{step.summary}</p>
+
+                    {/* Interactive Segment Pip Rail */}
+                    {step.segments.length > 0 && (
+                      <div className="seg-pips-row">
+                        <div className="seg-pips" role="list" aria-label={`步骤 ${step.id} 分段`}>
+                          {step.segments.map((seg) => {
+                            const segSess = sessionsBySegment[seg.id];
+                            const pipTitle = segSess
+                              ? `${seg.id} ${seg.title} · ${seg.statusLabel} · 会话(${getRunStateLabel(segSess.runState, segSess.archived)}): ${segSess.title}`
+                              : `${seg.id} ${seg.title} · ${seg.statusLabel}`;
+                            return (
+                              <button
+                                key={seg.id}
+                                type="button"
+                                className={`seg-pip ${SEG_STATUS_CLASS[seg.status]} ${
+                                  focus?.segmentId === seg.id ? 'is-next' : ''
+                                } ${segSess ? 'has-session' : ''} ${
+                                  segSess?.runState === 'running' ? 'has-session-running' : ''
+                                } ${segSess?.isCurrentConversation ? 'is-current-conv' : ''}`}
+                                title={pipTitle}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectStep(step.id, seg.id, 'overview');
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                        <span className="seg-count mono">
+                          {step.counts.completed}/{step.counts.total} 段
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Footer metadata, active session badge & quick Design/Research shortcut */}
+                    <div className="step-card-foot">
+                      <div className="step-doc-chips">
+                        {runningSession && (
+                          <button
+                            type="button"
+                            className={`micro-chip chip-session ${
+                              runningSession.runState === 'running'
+                                ? 'is-running'
+                                : runningSession.isCurrentConversation
+                                  ? 'is-here'
+                                  : ''
+                            }`}
+                            title={`跳转至已关联会话的分段 ${runningSession.segmentId}（共 ${stepSessions.length} 个关联会话）`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, runningSession.segmentId, 'overview');
+                            }}
+                          >
+                            <IconChat size={10} />
+                            <span>
+                              {runningSession.runState === 'running'
+                                ? `${runningSession.segmentId} 运行中`
+                                : runningSession.isCurrentConversation
+                                  ? `${runningSession.segmentId} 当前会话`
+                                  : `会话 ${stepSessions.length}`}
+                            </span>
+                          </button>
+                        )}
+                        {primaryGitBranch && (
+                          <button
+                            type="button"
+                            className={`micro-chip chip-branch mono ${
+                              primaryGitBranch.isCurrent ? 'is-current' : ''
+                            }`}
+                            title={`分段 ${primaryGitBranch.segmentId} 分支 ${primaryGitBranch.branchName}${
+                              primaryGitBranch.aheadCount > 0
+                                ? `（+${primaryGitBranch.aheadCount} 提交）`
+                                : ''
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, primaryGitBranch.segmentId, 'overview');
+                            }}
+                          >
+                            <IconBranch size={10} />
+                            <span>{primaryGitBranch.branchName}</span>
+                          </button>
+                        )}
+                        {mergedChainCount > 0 && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-merge mono"
+                            title={`本步已有 ${mergedChainCount} 个分段可追溯到 merge-chain 合并提交`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'overview');
+                            }}
+                          >
+                            <IconMerge size={10} />
+                            <span>合入 {mergedChainCount}</span>
+                          </button>
+                        )}
+                        {step.docCounts.plan > 0 && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-plan"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'docs');
+                            }}
+                          >
+                            计划 {step.docCounts.plan}
+                          </button>
+                        )}
+                        {step.docCounts.design > 0 && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-design"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'docs');
+                            }}
+                          >
+                            设计 {step.docCounts.design}
+                          </button>
+                        )}
+                        {step.docCounts.research > 0 && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-research"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'docs');
+                            }}
+                          >
+                            调研 {step.docCounts.research}
+                          </button>
+                        )}
+                        {step.docCounts.report > 0 && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-report"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'docs');
+                            }}
+                          >
+                            验收 {step.docCounts.report}
+                          </button>
+                        )}
+                        {designResearchTotal === 0 &&
+                          !runningSession &&
+                          !primaryGitBranch &&
+                          mergedChainCount === 0 && (
+                            <span className="muted-tiny">点击查看步骤详情</span>
+                          )}
+                      </div>
+                      <IconChevronRight size={13} className="step-chevron" />
+                    </div>
+                  </article>
+                </div>
+              );
+            };
+
+            if (entry.kind === 'step') {
+              return renderStepRow(entry.step, hasNextEntry);
+            }
+
+            const isExpanded = Boolean(expandedCompletedGroups[entry.groupKey]);
+            const firstStep = entry.steps[0];
+            const lastStep = entry.steps[entry.steps.length - 1];
+            const rangeLabel =
+              firstStep.id === lastStep.id
+                ? String(firstStep.id).padStart(2, '0')
+                : `${String(firstStep.id).padStart(2, '0')}–${String(lastStep.id).padStart(2, '0')}`;
+            const totalSegCount = entry.steps.reduce((acc, s) => acc + s.counts.total, 0);
+            const selectedInside = entry.steps.find((s) => s.id === selectedStepId) || null;
+            const titlesTooltip = entry.steps
+              .map((s) => `${String(s.id).padStart(2, '0')} ${s.title}`)
+              .join('\n');
 
             return (
-              <div
-                key={step.id}
-                className={`spine-row status-${step.status} ${isSelected ? 'is-selected' : ''} ${
-                  isCurrent ? 'is-current' : ''
-                }`}
-              >
-                {/* Left Vertical Rail */}
-                <div className="spine-rail" aria-hidden="true">
-                  <span className={`spine-node node-${step.status}`}>
-                    {step.status === 'completed' ? (
+              <React.Fragment key={`completed-${entry.groupKey}`}>
+                <div
+                  className={`spine-row status-completed is-fold-row ${
+                    isExpanded ? 'is-fold-expanded' : ''
+                  } ${selectedInside && !isExpanded ? 'has-selected-inside' : ''}`}
+                >
+                  <div className="spine-rail" aria-hidden="true">
+                    <span className="spine-node node-completed node-fold">
                       <IconCheck size={10} />
-                    ) : step.status === 'in_progress' ? (
-                      <span className="node-inner-dot" />
-                    ) : (
-                      <span className="node-hollow" />
-                    )}
-                  </span>
-                  {idx < filteredSteps.length - 1 && <span className="spine-line" />}
+                    </span>
+                    {(isExpanded || hasNextEntry) && <span className="spine-line" />}
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`completed-fold-bar ${isExpanded ? 'is-expanded' : ''}`}
+                    aria-expanded={isExpanded}
+                    title={
+                      isExpanded
+                        ? '点击收起已收官步骤'
+                        : `点击展开已收官步骤：\n${titlesTooltip}`
+                    }
+                    onClick={() => toggleCompletedGroup(entry.groupKey)}
+                  >
+                    <span className="fold-main">
+                      <span className="fold-chevron">
+                        {isExpanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+                      </span>
+                      <span className="fold-label">已收官步骤</span>
+                      <span className="fold-range mono">{rangeLabel}</span>
+                      <span className="fold-meta mono">
+                        共 {entry.steps.length} 步
+                        {totalSegCount > 0 ? ` · ${totalSegCount} 段` : ''}
+                      </span>
+                      {selectedInside && !isExpanded && (
+                        <span className="fold-selected-pill mono">
+                          已选 {String(selectedInside.id).padStart(2, '0')}
+                        </span>
+                      )}
+                    </span>
+                    <span className="fold-action">{isExpanded ? '收起' : '展开'}</span>
+                  </button>
                 </div>
 
-                {/* Step Card */}
-                <article
-                  className="step-card"
-                  onClick={() => onSelectStep(step.id, undefined, 'overview')}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onSelectStep(step.id, undefined, 'overview');
-                    }
-                  }}
-                >
-                  <div className="step-card-head">
-                    <div className="step-card-title-row">
-                      <span className="step-num mono">{String(step.id).padStart(2, '0')}</span>
-                      <h3 className="step-title">{step.title}</h3>
-                      {step.milestone && (
-                        <span className="milestone-badge mono">{step.milestone}</span>
-                      )}
-                    </div>
-                    <span className={`status-badge badge-${step.status}`}>{step.statusLabel}</span>
-                  </div>
-
-                  <p className="step-summary">{step.summary}</p>
-
-                  {/* Interactive Segment Pip Rail */}
-                  {step.segments.length > 0 && (
-                    <div className="seg-pips-row">
-                      <div className="seg-pips" role="list" aria-label={`步骤 ${step.id} 分段`}>
-                        {step.segments.map((seg) => {
-                          const segSess = sessionsBySegment[seg.id];
-                          const pipTitle = segSess
-                            ? `${seg.id} ${seg.title} · ${seg.statusLabel} · 会话(${getRunStateLabel(segSess.runState, segSess.archived)}): ${segSess.title}`
-                            : `${seg.id} ${seg.title} · ${seg.statusLabel}`;
-                          return (
-                            <button
-                              key={seg.id}
-                              type="button"
-                              className={`seg-pip ${SEG_STATUS_CLASS[seg.status]} ${
-                                focus?.segmentId === seg.id ? 'is-next' : ''
-                              } ${segSess ? 'has-session' : ''} ${
-                                segSess?.runState === 'running' ? 'has-session-running' : ''
-                              } ${segSess?.isCurrentConversation ? 'is-current-conv' : ''}`}
-                              title={pipTitle}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectStep(step.id, seg.id, 'overview');
-                              }}
-                            />
-                          );
-                        })}
-                      </div>
-                      <span className="seg-count mono">
-                        {step.counts.completed}/{step.counts.total} 段
-                      </span>
-                    </div>
+                {isExpanded &&
+                  entry.steps.map((step, sIdx) =>
+                    renderStepRow(step, sIdx < entry.steps.length - 1 || hasNextEntry),
                   )}
-
-                  {/* Footer metadata, active session badge & quick Design/Research shortcut */}
-                  <div className="step-card-foot">
-                    <div className="step-doc-chips">
-                      {runningSession && (
-                        <button
-                          type="button"
-                          className={`micro-chip chip-session ${
-                            runningSession.runState === 'running'
-                              ? 'is-running'
-                              : runningSession.isCurrentConversation
-                                ? 'is-here'
-                                : ''
-                          }`}
-                          title={`跳转至已关联会话的分段 ${runningSession.segmentId}（共 ${stepSessions.length} 个关联会话）`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, runningSession.segmentId, 'overview');
-                          }}
-                        >
-                          <IconChat size={10} />
-                          <span>
-                            {runningSession.runState === 'running'
-                              ? `${runningSession.segmentId} 运行中`
-                              : runningSession.isCurrentConversation
-                                ? `${runningSession.segmentId} 当前会话`
-                                : `会话 ${stepSessions.length}`}
-                          </span>
-                        </button>
-                      )}
-                      {primaryGitBranch && (
-                        <button
-                          type="button"
-                          className={`micro-chip chip-branch mono ${
-                            primaryGitBranch.isCurrent ? 'is-current' : ''
-                          }`}
-                          title={`分段 ${primaryGitBranch.segmentId} 分支 ${primaryGitBranch.branchName}${
-                            primaryGitBranch.aheadCount > 0
-                              ? `（+${primaryGitBranch.aheadCount} 提交）`
-                              : ''
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, primaryGitBranch.segmentId, 'overview');
-                          }}
-                        >
-                          <IconBranch size={10} />
-                          <span>{primaryGitBranch.branchName}</span>
-                        </button>
-                      )}
-                      {mergedChainCount > 0 && (
-                        <button
-                          type="button"
-                          className="micro-chip chip-merge mono"
-                          title={`本步已有 ${mergedChainCount} 个分段可追溯到 merge-chain 合并提交`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, undefined, 'overview');
-                          }}
-                        >
-                          <IconMerge size={10} />
-                          <span>合入 {mergedChainCount}</span>
-                        </button>
-                      )}
-                      {step.docCounts.plan > 0 && (
-                        <button
-                          type="button"
-                          className="micro-chip chip-plan"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, undefined, 'docs');
-                          }}
-                        >
-                          计划 {step.docCounts.plan}
-                        </button>
-                      )}
-                      {step.docCounts.design > 0 && (
-                        <button
-                          type="button"
-                          className="micro-chip chip-design"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, undefined, 'docs');
-                          }}
-                        >
-                          设计 {step.docCounts.design}
-                        </button>
-                      )}
-                      {step.docCounts.research > 0 && (
-                        <button
-                          type="button"
-                          className="micro-chip chip-research"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, undefined, 'docs');
-                          }}
-                        >
-                          调研 {step.docCounts.research}
-                        </button>
-                      )}
-                      {step.docCounts.report > 0 && (
-                        <button
-                          type="button"
-                          className="micro-chip chip-report"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectStep(step.id, undefined, 'docs');
-                          }}
-                        >
-                          验收 {step.docCounts.report}
-                        </button>
-                      )}
-                      {designResearchTotal === 0 &&
-                        !runningSession &&
-                        !primaryGitBranch &&
-                        mergedChainCount === 0 && (
-                          <span className="muted-tiny">点击查看步骤详情</span>
-                        )}
-                    </div>
-                    <IconChevronRight size={13} className="step-chevron" />
-                  </div>
-                </article>
-              </div>
+              </React.Fragment>
             );
           })
         )}

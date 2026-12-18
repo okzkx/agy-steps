@@ -1123,6 +1123,93 @@ textarea {
   color: var(--fg-muted);
 }
 
+/* Collapsible Completed Steps Group on Spine */
+.spine-row.is-fold-row .spine-rail {
+  padding-top: 10px;
+}
+.spine-node.node-fold {
+  box-shadow: 0 0 0 2.5px var(--st-done-bg);
+}
+.completed-fold-bar {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 8px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  border: 1px dashed color-mix(in srgb, var(--st-done) 36%, var(--border));
+  background: color-mix(in srgb, var(--st-done-bg) 42%, var(--bg-surface));
+  color: var(--fg-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
+}
+.completed-fold-bar:hover {
+  border-color: color-mix(in srgb, var(--st-done) 62%, var(--border));
+  background: color-mix(in srgb, var(--st-done-bg) 68%, var(--bg-surface));
+  color: var(--fg-primary);
+}
+.completed-fold-bar.is-expanded {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--st-done) 30%, var(--border));
+  background: var(--bg-surface);
+}
+.spine-row.has-selected-inside .completed-fold-bar {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.fold-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.fold-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--st-done);
+  flex-shrink: 0;
+}
+.fold-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+.fold-range {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--st-done-bg);
+  color: var(--st-done);
+  flex-shrink: 0;
+}
+.fold-meta {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.fold-selected-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.fold-action {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--st-done);
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.completed-fold-bar:hover .fold-action {
+  opacity: 1;
+}
+
 /* ==========================================================================
    Step Detail View
    ========================================================================== */
