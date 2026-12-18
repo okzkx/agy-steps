@@ -572,6 +572,11 @@ async function resolveDefaultWorkspace(explicitRootPath, extra, opts = {}) {
     );
     if (activeRoot) source = 'transcript_infer';
   }
+  if (!activeRoot && !convMeta.conversationId && convMap?.latest?.workspacePath) {
+    activeRoot = await resolveDirectory(convMap.latest.workspacePath);
+    resolvedUpdatedAt = typeof convMap?.latest?.updatedAt === 'number' ? convMap.latest.updatedAt : 0;
+    if (activeRoot) source = 'hook_latest_global';
+  }
   if (!activeRoot && clientRoots.length > 0) {
     activeRoot = clientRoots[0].path;
     source = 'mcp_roots';
@@ -718,7 +723,7 @@ registerAppResource(
 );
 
 // ---------------------------------------------------------------------------
-// Primary Entrypoint Tool (model + aux_pane)
+// Primary Entrypoint Tool (model + aux_pane + global sidebar)
 // ---------------------------------------------------------------------------
 registerAppTool(
   server,
@@ -726,7 +731,7 @@ registerAppTool(
   {
     title: '开发步骤',
     description:
-      'Open the interactive development steps roadmap panel in the side pane to browse completed, in-progress, and planned steps/segments, bug fixes ledger, external extension backlog, and each step design plans & research notes.',
+      'Open the interactive development steps roadmap panel in the side pane or global sidebar view to browse completed, in-progress, and planned steps/segments, bug fixes ledger, external extension backlog, and each step design plans & research notes.',
     inputSchema: z.object({
       rootPath: z
         .string()
@@ -761,6 +766,7 @@ registerAppTool(
       'com.google.antigravity/ui': {
         entrypoints: [
           { type: 'aux_pane', title: '开发步骤', hideFloatingComposer: true },
+          { type: 'global', title: '开发步骤' },
         ],
       },
     },

@@ -948,6 +948,16 @@ async function testMcpServerRoundtrip() {
     const tools = await client.listTools();
     const names = tools.tools.map((t) => t.name);
     assert.ok(names.includes('open_steps_view'), 'open_steps_view tool must exist');
+    const openStepsTool = tools.tools.find((t) => t.name === 'open_steps_view');
+    const entrypoints = openStepsTool?._meta?.['com.google.antigravity/ui']?.entrypoints || [];
+    assert.ok(
+      entrypoints.some((e) => e.type === 'aux_pane' && e.title === '开发步骤'),
+      'open_steps_view must declare aux_pane entrypoint',
+    );
+    assert.ok(
+      entrypoints.some((e) => e.type === 'global' && e.title === '开发步骤'),
+      'open_steps_view must declare global sidebar entrypoint',
+    );
     assert.ok(names.includes('steps_load_workspace'), 'steps_load_workspace tool must exist');
     assert.ok(names.includes('steps_read_doc'), 'steps_read_doc tool must exist');
     assert.ok(names.includes('steps_get_sessions'), 'steps_get_sessions tool must exist');
@@ -990,6 +1000,29 @@ async function testMcpServerRoundtrip() {
     assert.ok(probe.structuredContent?.monitorState?.stepsSignature);
     assert.ok(probe.structuredContent?.sessionContext?.sessionsSignature);
     assert.ok(probe.structuredContent?.gitContext?.gitSignature);
+
+    // Global view (no conversationId) should follow conv-workspaces.json latest as non-fallback
+    await fs.writeFile(
+      path.join(tmpDataDir, 'conv-workspaces.json'),
+      JSON.stringify({
+        latest: {
+          conversationId: 'global-latest-conv',
+          workspacePath: BEVY_ROOT,
+          updatedAt: 1735000000000,
+        },
+        byConversation: {},
+        byProjectId: {},
+      }),
+      'utf8',
+    );
+    const globalProbe = await client.callTool({
+      name: 'steps_resolve_active',
+      arguments: { watchRootPath: BEVY_ROOT },
+    });
+    assert.notEqual(globalProbe.isError, true);
+    assert.equal(globalProbe.structuredContent?.resolution?.source, 'hook_latest_global');
+    assert.equal(globalProbe.structuredContent?.resolution?.isFallback, false);
+    assert.equal(globalProbe.structuredContent?.resolution?.updatedAt, 1735000000000);
 
     // Bind & unbind segment session roundtrip
     const bindRes = await client.callTool({

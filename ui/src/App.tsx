@@ -120,6 +120,18 @@ function normalizePathKey(p: string | null | undefined): string {
   return (p || '').replace(/[\\/]+$/, '').toLowerCase();
 }
 
+function buildAutoSig(
+  root: string | null | undefined,
+  resolution?: WorkspaceResolutionInfo | null,
+): string {
+  const rootKey = normalizePathKey(root);
+  const src = resolution?.source || '';
+  if (src === 'hook_latest_global') {
+    return `${rootKey}:${src}:${resolution?.updatedAt || 0}`;
+  }
+  return `${rootKey}:${src}`;
+}
+
 function toFileUri(absPath: string): string {
   const norm = absPath.replace(/\\/g, '/');
   if (/^[A-Za-z]:\//.test(norm)) {
@@ -215,7 +227,7 @@ export default function App() {
     if (payload.monitorState?.stepsSignature) {
       monitorSigRef.current = payload.monitorState.stepsSignature;
     }
-    lastAutoSigRef.current = `${normalizePathKey(payload.activeRoot)}:${payload.resolution?.source || ''}`;
+    lastAutoSigRef.current = buildAutoSig(payload.activeRoot, payload.resolution);
 
     if (payload.initialTab) setPrimaryTab(payload.initialTab);
     if (payload.initialFilter) setRoadmapFilter(payload.initialFilter);
@@ -435,11 +447,19 @@ export default function App() {
   useEffect(() => {
     if (previewBridge || !isConnected) return;
     let alive = true;
+    let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const tick = async () => {
+    const scheduleNext = () => {
       if (!alive) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(tick, 1800);
+    };
+
+    const tick = async () => {
+      if (!alive || inFlight) return;
       if (document.visibilityState === 'visible' && activeRootRef.current) {
+        inFlight = true;
         try {
           const probe = await callServerTool<{
             activeRoot: string;
@@ -468,16 +488,15 @@ export default function App() {
             setGitContext(probe.gitContext);
           }
 
-          const autoSig = `${normalizePathKey(probe.activeRoot)}:${probe.resolution?.source || ''}`;
-          if (
-            probe.activeRoot &&
-            !probe.resolution?.isFallback &&
-            normalizePathKey(probe.activeRoot) !== normalizePathKey(activeRootRef.current) &&
-            autoSig !== lastAutoSigRef.current
-          ) {
+          const autoSig = buildAutoSig(probe.activeRoot, probe.resolution);
+          const sameAsActive =
+            normalizePathKey(probe.activeRoot) === normalizePathKey(activeRootRef.current);
+          if (probe.activeRoot && !probe.resolution?.isFallback && autoSig !== lastAutoSigRef.current) {
             lastAutoSigRef.current = autoSig;
-            setManualLock(false);
-            await reloadWorkspace(probe.activeRoot, { manual: false, silent: true });
+            if (!sameAsActive) {
+              setManualLock(false);
+              await reloadWorkspace(probe.activeRoot, { manual: false, silent: true });
+            }
           } else if (
             probe.monitorState?.stepsSignature &&
             monitorSigRef.current &&
@@ -498,16 +517,26 @@ export default function App() {
           }
         } catch {
           // Ignore transient probe errors
+        } finally {
+          inFlight = false;
         }
       }
-      if (alive) {
-        timer = setTimeout(tick, 1800);
-      }
+      scheduleNext();
     };
 
-    timer = setTimeout(tick, 1800);
+    const triggerImmediate = () => {
+      if (!alive || document.visibilityState !== 'visible') return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(tick, 80);
+    };
+
+    document.addEventListener('visibilitychange', triggerImmediate);
+    window.addEventListener('focus', triggerImmediate);
+    scheduleNext();
     return () => {
       alive = false;
+      document.removeEventListener('visibilitychange', triggerImmediate);
+      window.removeEventListener('focus', triggerImmediate);
       if (timer) clearTimeout(timer);
     };
   }, [isConnected, previewBridge, callServerTool, reloadWorkspace, fetchStepDetail, fetchDoc]);
@@ -581,6 +610,40 @@ export default function App() {
     [activeRoot, callServerTool],
   );
 
+  const copyTextSilently = useCallback((text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).catch(() => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = clean;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch {
+          // Ignore clipboard fallback failure
+        }
+      });
+    } else {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = clean;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // Ignore clipboard fallback failure
+      }
+    }
+  }, []);
+
   const handleOpenNativeFile = useCallback(
     async (relPath: string) => {
       if (!activeRoot || !app) {
@@ -589,18 +652,23 @@ export default function App() {
       }
       const abs = `${activeRoot.replace(/[\\/]+$/, '')}/${relPath.replace(/^\/+/, '')}`;
       try {
-        await app.request(
+        const res = await app.request(
           {
             method: 'com.google.antigravity/toggle-aux-pane',
             params: { tabType: 'fileView', uri: toFileUri(abs) },
           },
           ToggleAuxPaneResultSchema,
         );
+        if (res?.isError) {
+          copyTextSilently(relPath);
+          showToast(`当前视图无侧栏，已复制路径：${relPath}`);
+        }
       } catch {
-        showToast(`无法在侧栏打开：${relPath}`);
+        copyTextSilently(relPath);
+        showToast(`无法在侧栏打开，已复制路径：${relPath}`);
       }
     },
-    [activeRoot, app, showToast],
+    [activeRoot, app, copyTextSilently, showToast],
   );
 
   const handleOpenExternalUrl = useCallback(
@@ -656,40 +724,6 @@ export default function App() {
     },
     [app, showToast],
   );
-
-  const copyTextSilently = useCallback((text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(clean).catch(() => {
-        try {
-          const ta = document.createElement('textarea');
-          ta.value = clean;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        } catch {
-          // Ignore clipboard fallback failure
-        }
-      });
-    } else {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = clean;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-      } catch {
-        // Ignore clipboard fallback failure
-      }
-    }
-  }, []);
 
   const handleTogglePinSession = useCallback(
     async (session: SegmentSessionInfo, nextPinned: boolean) => {
