@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import {
   StateStore,
+  discoverExtraNoteWatchDirs,
   discoverStepsRoot,
   getParentHint,
   loadStepDetail,
@@ -55,8 +56,12 @@ import {
   buildConstructionPrompt,
   buildSegmentSessionTags,
   buildSegmentSessionTitle,
+  buildStepLaunchPrompt,
+  buildStepSessionTags,
+  buildStepSessionTitle,
   resolveWorkspaceSessions,
 } from './session-store.mjs';
+import { writeSystemClipboard } from './clipboard.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1046,16 +1051,16 @@ registerAppTool(
   {
     title: '开发步骤',
     description:
-      'Open the interactive development steps roadmap panel in the side pane or global sidebar view to browse completed, in-progress, and planned steps/segments, bug fixes ledger, external extension backlog, and each step design plans & research notes.',
+      'Open the interactive development steps roadmap panel in the side pane or global sidebar view to browse completed, in-progress, and planned steps/segments, bug fixes ledger, external extension backlog, and categorized project notes.',
     inputSchema: z.object({
       rootPath: z
         .string()
         .optional()
         .describe('Local workspace directory path (defaults to active Antigravity workspace).'),
       tab: z
-        .enum(['roadmap', 'fixes', 'extensions', 'docs', 'git'])
+        .enum(['roadmap', 'fixes', 'extensions', 'docs', 'notes', 'git'])
         .optional()
-        .describe('Initial view tab: roadmap, fixes, extensions, docs, or git.'),
+        .describe('Initial view tab: roadmap, fixes, extensions, notes (alias: docs), or git.'),
       stepId: z
         .number()
         .int()
@@ -1161,7 +1166,7 @@ registerAppTool(
                 : '',
             boundSessionCount > 0 ? `已关联施工会话：${boundSessionCount} 个分段` : '',
             `待修复清单：${data.stats.openFixes} 项未修复（${data.stats.partialFixes} 部分闭环，${data.stats.closedFixes} 已关闭）`,
-            `外置拓展需求：${data.stats.totalExtensions} 项 ｜ 设计与调研文档：${data.docsHub.items.length} 篇`,
+            `外置拓展需求：${data.stats.totalExtensions} 项 ｜ 项目笔记：${data.docsHub.items.length} 篇`,
           ]
             .filter(Boolean)
             .join('\n')
@@ -1181,7 +1186,11 @@ registerAppTool(
           uiPrefs: state.uiPrefs,
           scanRoots: state.scanRoots,
           suggestedScanDir: path.dirname(activeRoot),
-          initialTab: args?.commit ? 'git' : args?.tab || 'roadmap',
+          initialTab: args?.commit
+            ? 'git'
+            : args?.tab === 'notes'
+              ? 'docs'
+              : args?.tab || 'roadmap',
           initialStepId: args?.stepId ?? null,
           initialSegmentId: args?.segmentId || null,
           initialDocPath: args?.docPath || null,
@@ -1237,9 +1246,7 @@ server.registerTool(
         const found = await discoverStepsRoot(targetRoot);
         const watchDirs = [];
         if (found?.absPath) {
-          watchDirs.push(found.absPath);
-          const notesCand = path.resolve(found.absPath, '../笔记');
-          if (fsSync.existsSync(notesCand)) watchDirs.push(notesCand);
+          watchDirs.push(found.absPath, ...discoverExtraNoteWatchDirs(found.absPath));
         }
         const absWatchDoc =
           watchDocPath && targetRoot ? path.resolve(targetRoot, watchDocPath) : '';
@@ -1846,6 +1853,115 @@ server.registerTool(
         sessionContext: after.sessionContext,
         projectConversations: after.projectConversations,
       });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_launch_step_session',
+  {
+    description:
+      'Create a dedicated conversation for launching a whole step (/step-work <stepId>) via Antigravity ConversationService.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      stepId: z.number().int(),
+      stepTitle: z.string().optional(),
+      stepBranchName: z.string().optional(),
+      readmePath: z.string().nullable().optional(),
+      summary: z.string().optional(),
+      pendingSegments: z
+        .array(
+          z.object({
+            id: z.string(),
+            title: z.string().optional(),
+          }),
+        )
+        .optional(),
+      prompt: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args, extra) => {
+    try {
+      const resolved = await resolveDirectory(args.rootPath);
+      if (!resolved) return appError(new Error(`无效的工作区目录：${args.rootPath}`));
+      if (!convClient.isAvailable()) {
+        return appError(new Error('当前环境未暴露 Antigravity ConversationService，无法在服务端创建会话'));
+      }
+
+      const wsData = await getLightweightWorkspaceForSessions(resolved);
+      const pre = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: false,
+      });
+      const targetProjectId = pre.sessionContext.targetProjectId;
+      if (!targetProjectId) {
+        return appError(
+          new Error('尚未识别该工作区对应的 Antigravity 项目 ID，请先在对应工程下打开一次会话后再试'),
+        );
+      }
+
+      const title = buildStepSessionTitle(args.stepId, args.stepTitle || '');
+      const tags = buildStepSessionTags(args.stepId);
+      const promptText =
+        (args.prompt && args.prompt.trim()) ||
+        buildStepLaunchPrompt({
+          stepId: args.stepId,
+          stepTitle: args.stepTitle || '',
+          stepBranchName: args.stepBranchName || '',
+          readmePath: args.readmePath || '',
+          summary: args.summary || '',
+          pendingSegments: args.pendingSegments || [],
+        });
+
+      const created = await convClient.createConversation({
+        projectId: targetProjectId,
+        title,
+        tags,
+        promptText,
+      });
+      if (!created.ok || !created.conversation?.id) {
+        return appError(new Error(created.error || '创建整步施工会话失败'));
+      }
+
+      const pinUpd = await convClient.updateConversation(created.conversation.id, { pinned: true });
+      const pinned = Boolean(pinUpd.ok && (pinUpd.conversation?.pinned ?? true));
+
+      const after = await buildSessionContextForWorkspace(resolved, wsData, extra, {
+        forceRefresh: true,
+        includeProjectConversations: false,
+      });
+
+      return appResult({
+        conversationId: created.conversation.id,
+        title: created.conversation.annotationTitle || title,
+        pinned,
+        sessionContext: after.sessionContext,
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_copy_clipboard',
+  {
+    description:
+      'Copy UTF-8 text to the local OS clipboard as a reliable fallback when sandboxed iframe clipboard APIs are blocked.',
+    inputSchema: z.object({
+      text: z.string().min(1).max(200_000),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ text }) => {
+    try {
+      const res = await writeSystemClipboard(text);
+      if (!res.ok) {
+        return appResult({ ok: false, error: res.error || '写入系统剪贴板失败' });
+      }
+      return appResult({ ok: true, method: res.method });
     } catch (err) {
       return appError(err);
     }

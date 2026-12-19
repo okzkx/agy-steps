@@ -482,6 +482,12 @@ function extractOneLinerSummary(body) {
   return m ? stripMdInline(m[1]).slice(0, 140) : '';
 }
 
+function isPlanDocument(category, title = '', relPath = '') {
+  if (category === 'plan') return true;
+  const base = path.basename(String(relPath || ''));
+  return base.includes('施工计划') || String(title || '').includes('施工计划');
+}
+
 function classifyDocFilename(fileName) {
   const name = String(fileName || '');
   if (/^\d+\.\d+\.\d+/.test(name) || /^\d+\.\d+\.[A-Za-z]\d+/.test(name) || name.startsWith('记录-')) {
@@ -492,12 +498,68 @@ function classifyDocFilename(fileName) {
     return 'log';
   }
   if (name.includes('施工计划')) return 'plan';
-  if (name.includes('调研') || name.includes('诊断') || name.includes('审计') || name.includes('对照') || name.includes('局限') || name.includes('侦察')) {
-    return 'research';
-  }
-  if (name.includes('验收') || name.includes('压测') || name.includes('核销') || name.includes('终验') || name.includes('性能记录')) {
+  if (
+    name.includes('验收') ||
+    name.includes('压测') ||
+    name.includes('核销') ||
+    name.includes('终验') ||
+    name.includes('终审') ||
+    name.includes('性能记录') ||
+    name.includes('基线快照') ||
+    name.includes('复盘')
+  ) {
     return 'report';
   }
+  if (
+    name.includes('调研') ||
+    name.includes('诊断') ||
+    name.includes('审计') ||
+    name.includes('对照') ||
+    name.includes('局限') ||
+    name.includes('侦察') ||
+    name.includes('摸底') ||
+    name.includes('风险') ||
+    name.includes('审查') ||
+    name.includes('待迁移清单')
+  ) {
+    return 'research';
+  }
+  if (
+    name.includes('导读') ||
+    name.includes('指南') ||
+    name.includes('手册') ||
+    name.includes('阅读路线')
+  ) {
+    return 'guide';
+  }
+  return 'design';
+}
+
+function classifyNoteCategory(title, relPath, hintCategory = 'design') {
+  const base = path.basename(String(relPath || ''), '.md');
+  const normPath = String(relPath || '').replace(/\\/g, '/');
+  const combined = `${base} ${title || ''}`;
+
+  if (
+    hintCategory === 'report' ||
+    /核销|验收|压测|终验|终审|性能记录|基线快照|复盘|对账报告|归档施工记录/.test(combined)
+  ) {
+    return 'report';
+  }
+  if (
+    /调研|诊断|审计|对照|局限|侦察|研究|选型|摸底|风险|缺陷审查|待迁移清单|对比/.test(combined) ||
+    (/参考/.test(combined) && !normPath.includes('/参考索引/'))
+  ) {
+    return 'research';
+  }
+  if (
+    normPath.includes('/阅读路线/') ||
+    normPath.includes('/参考索引/') ||
+    /导读|指南|手册|总览|导航|速查|索引|流程/.test(combined)
+  ) {
+    return 'guide';
+  }
+  if (hintCategory === 'guide') return 'guide';
   return 'design';
 }
 
@@ -731,7 +793,8 @@ async function parseSegmentDirectory(stepId, stepDir, segFolder, rootPath) {
     const rel = toPosixRel(path.relative(rootPath, path.join(segDir, fname)));
     const category = classifyDocFilename(fname);
     if (category === 'plan' && !planDoc) planDoc = rel;
-    if (category === 'design' && !guideDoc) guideDoc = rel;
+    if (category === 'guide') guideDoc = rel;
+    else if (category === 'design' && !guideDoc) guideDoc = rel;
     pushDoc({
       id: rel,
       title: cleanDocTitle(fname),
@@ -1058,7 +1121,8 @@ function summarizeStepForOverview(fullStep) {
     counts: fullStep.counts,
     docCounts: {
       plan: fullStep.docs.filter((d) => d.category === 'plan').length,
-      design: fullStep.docs.filter((d) => d.category === 'design').length,
+      design: fullStep.docs.filter((d) => d.category === 'design' || d.category === 'guide').length,
+      guide: fullStep.docs.filter((d) => d.category === 'guide').length,
       research: fullStep.docs.filter((d) => d.category === 'research').length,
       report: fullStep.docs.filter((d) => d.category === 'report').length,
       total: fullStep.docs.length,
@@ -1476,40 +1540,370 @@ async function parseExtensionsLedger(ledgerAbs, rootPath) {
 }
 
 // ---------------------------------------------------------------------------
-// Notes / Research Index discovery (for Design & Research Hub)
+// Notes & Knowledge Base discovery (excludes construction plans)
 // ---------------------------------------------------------------------------
 
-async function collectExtraResearchNotes(notesRootAbs, researchIndexAbs, rootPath) {
+export function discoverExtraNoteWatchDirs(stepsRootAbs, explicitNotesRoot = null) {
+  if (!stepsRootAbs) return [];
   const out = [];
+  const seen = new Set([normalizePathKey(stepsRootAbs)]);
+  const pushDir = (abs) => {
+    if (!abs) return;
+    const key = normalizePathKey(abs);
+    if (seen.has(key)) return;
+    try {
+      if (fsSync.statSync(abs).isDirectory()) {
+        seen.add(key);
+        out.push(abs);
+      }
+    } catch {
+      // Ignore inaccessible dirs
+    }
+  };
+
+  if (explicitNotesRoot) {
+    pushDir(path.resolve(stepsRootAbs, String(explicitNotesRoot)));
+  } else {
+    for (const relCand of NOTES_ROOT_CANDIDATES) {
+      const candAbs = path.resolve(stepsRootAbs, relCand);
+      if (fsSync.existsSync(candAbs)) {
+        pushDir(candAbs);
+        break;
+      }
+    }
+  }
+
+  const docsParentAbs = path.dirname(stepsRootAbs);
+  try {
+    for (const e of fsSync.readdirSync(docsParentAbs, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name.startsWith('.') || e.name === '_assets') continue;
+      if (SIBLING_KNOWLEDGE_DIRS.has(e.name) || SIBLING_KNOWLEDGE_DIRS.has(e.name.toLowerCase())) {
+        pushDir(path.join(docsParentAbs, e.name));
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+  return out;
+}
+
+const NOTES_ROOT_CANDIDATES = ['../笔记', '../notes', '../Notes', '../知识库', '../技术模块'];
+const SIBLING_KNOWLEDGE_DIRS = new Set([
+  '阅读路线',
+  '错误处理',
+  '审查与复盘',
+  '复盘',
+  '技术模块',
+  '知识库',
+  '架构设计',
+  '参考文档',
+  'notes',
+  'guides',
+  'architecture',
+]);
+
+async function walkMarkdownFiles(dirAbs, out = [], depth = 0) {
+  if (!dirAbs || depth > 6) return out;
+  let entries = [];
+  try {
+    entries = await fs.readdir(dirAbs, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (e.name.startsWith('.') || e.name === '_assets' || e.name === 'node_modules') continue;
+    const full = path.join(dirAbs, e.name);
+    if (e.isDirectory()) {
+      await walkMarkdownFiles(full, out, depth + 1);
+    } else if (e.isFile() && e.name.toLowerCase().endsWith('.md')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+async function readMarkdownHeadMeta(fileAbs) {
+  let fh;
+  try {
+    fh = await fs.open(fileAbs, 'r');
+    const buf = Buffer.alloc(2048);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    const raw = buf.subarray(0, bytesRead).toString('utf8');
+    const { data: fm, body } = parseFrontmatter(raw);
+    const h1 = body.match(/^#\s+([^\r\n]+)/m);
+    const title =
+      (typeof fm.title === 'string' && fm.title.trim()) ||
+      (h1 ? stripMdInline(h1[1]) : '') ||
+      '';
+    let description = typeof fm.summary === 'string' && fm.summary.trim() ? fm.summary.trim() : '';
+    if (!description) {
+      const lines = body.split(/\r?\n/);
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t || t.startsWith('#') || t.startsWith('>') || t.startsWith('|') || t.startsWith('- ') || t.startsWith('```')) {
+          continue;
+        }
+        const cleaned = stripMdInline(t);
+        if (cleaned.length >= 6) {
+          description = cleaned.slice(0, 96);
+          break;
+        }
+      }
+    }
+    return { title, description };
+  } catch {
+    return { title: '', description: '' };
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
+async function parseNotesIndexDescriptions(readmeAbs) {
+  const byDir = new Map();
+  if (!readmeAbs || !fsSync.existsSync(readmeAbs)) return byDir;
+  let raw = '';
+  try {
+    raw = await fs.readFile(readmeAbs, 'utf8');
+  } catch {
+    return byDir;
+  }
+  let order = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith('|')) continue;
+    const cells = t
+      .split('|')
+      .slice(1, -1)
+      .map((c) => c.trim());
+    if (cells.length < 2) continue;
+    if (/^[-:\s]+$/.test(cells[0])) continue;
+    const linkMatch = cells[0].match(/\[([^\]]+)\]\(([^)]+)\)/);
+    if (!linkMatch) continue;
+    let href = linkMatch[2].trim().split('#')[0];
+    try {
+      href = decodeURIComponent(href);
+    } catch {
+      // keep raw
+    }
+    href = href.replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!href || href.includes('/') || /\.md$/i.test(href)) continue;
+    const displayName = stripMdInline(linkMatch[1]);
+    const description = stripMdInline(cells[1]).slice(0, 110);
+    if (!byDir.has(href.toLowerCase())) {
+      byDir.set(href.toLowerCase(), {
+        dirName: href,
+        displayName: displayName || href,
+        description,
+        order,
+      });
+      order += 1;
+    }
+  }
+  return byDir;
+}
+
+async function collectWorkspaceNotes({
+  stepsRootAbs,
+  stepsRootRel,
+  notesRootAbs,
+  researchIndexAbs,
+  rootPath,
+}) {
+  const notes = [];
+  const topicMetaById = new Map();
+  let notesIndexDoc = null;
+  const notesRootRel = notesRootAbs ? toPosixRel(path.relative(rootPath, notesRootAbs)) : null;
+
+  const ensureTopicMeta = (id, name, section, patch = {}) => {
+    const existing = topicMetaById.get(id);
+    if (existing) {
+      if (patch.description && !existing.description) existing.description = patch.description;
+      if (patch.indexDoc && !existing.indexDoc) existing.indexDoc = patch.indexDoc;
+      if (typeof patch.order === 'number' && patch.order < existing.order) existing.order = patch.order;
+      if (patch.name && patch.name.length > existing.name.length) existing.name = patch.name;
+      return existing;
+    }
+    const created = {
+      id,
+      name: name || id,
+      section,
+      description: patch.description || '',
+      indexDoc: patch.indexDoc || null,
+      order: typeof patch.order === 'number' ? patch.order : 500,
+    };
+    topicMetaById.set(id, created);
+    return created;
+  };
+
+  // 1. Scan dedicated notesRootAbs (e.g. .agents/docs/笔记/ or .agents/docs/技术模块/)
+  if (notesRootAbs && fsSync.existsSync(notesRootAbs)) {
+    const rootReadmeAbs = path.join(notesRootAbs, 'README.md');
+    const readmeMeta = await parseNotesIndexDescriptions(rootReadmeAbs);
+    if (fsSync.existsSync(rootReadmeAbs)) {
+      notesIndexDoc = toPosixRel(path.relative(rootPath, rootReadmeAbs));
+    }
+
+    const mdFiles = await walkMarkdownFiles(notesRootAbs);
+    for (const abs of mdFiles) {
+      const rel = toPosixRel(path.relative(rootPath, abs));
+      const relInsideNotes = toPosixRel(path.relative(notesRootAbs, abs));
+      if (relInsideNotes.toLowerCase() === 'readme.md') continue;
+      if (isPlanDocument('design', '', rel)) continue;
+
+      const parts = relInsideNotes.split('/');
+      const isRootFile = parts.length === 1;
+      const folderName = isRootFile ? '总览与索引' : parts[0];
+      const subtopic = parts.length > 2 ? parts.slice(1, -1).join(' / ') : undefined;
+      const metaFromIndex = isRootFile ? null : readmeMeta.get(folderName.toLowerCase());
+      const topicName = metaFromIndex?.displayName || folderName;
+      const topicId = `notes:${topicName}`;
+      const isSubReadme = !isRootFile && parts[parts.length - 1].toLowerCase() === 'readme.md';
+
+      let title = cleanDocTitle(parts[parts.length - 1]);
+      let subDesc = '';
+      if (isSubReadme) {
+        const head = await readMarkdownHeadMeta(abs);
+        title = head.title || `${topicName} 导览`;
+        subDesc = head.description || '';
+        ensureTopicMeta(topicId, topicName, 'notes', {
+          description: metaFromIndex?.description || subDesc,
+          indexDoc: rel,
+          order: metaFromIndex ? metaFromIndex.order : 200,
+        });
+      } else {
+        ensureTopicMeta(topicId, topicName, 'notes', {
+          description: metaFromIndex?.description || '',
+          order: isRootFile ? -1 : metaFromIndex ? metaFromIndex.order : 200,
+        });
+      }
+
+      notes.push({
+        title,
+        path: rel,
+        category: classifyNoteCategory(title, rel, isSubReadme ? 'guide' : 'design'),
+        stepIds: [],
+        segmentId: null,
+        scope: 'notes',
+        topic: topicName,
+        subtopic,
+        primaryStepId: null,
+      });
+    }
+  }
+
+  // 2. Scan curated sibling knowledge directories next to stepsRootAbs (e.g. 阅读路线/, 错误处理/, 审查与复盘/)
+  const docsParentAbs = path.dirname(stepsRootAbs);
+  const stepsKey = normalizePathKey(stepsRootAbs);
+  const notesKey = notesRootAbs ? normalizePathKey(notesRootAbs) : '';
+  let siblingDirs = [];
+  try {
+    siblingDirs = await fs.readdir(docsParentAbs, { withFileTypes: true });
+  } catch {
+    siblingDirs = [];
+  }
+
+  let siblingOrder = 300;
+  for (const e of siblingDirs) {
+    if (!e.isDirectory() || e.name.startsWith('.') || e.name === '_assets') continue;
+    const dirAbs = path.join(docsParentAbs, e.name);
+    const dirKey = normalizePathKey(dirAbs);
+    if (dirKey === stepsKey || (notesKey && dirKey === notesKey)) continue;
+    if (!SIBLING_KNOWLEDGE_DIRS.has(e.name) && !SIBLING_KNOWLEDGE_DIRS.has(e.name.toLowerCase())) {
+      continue;
+    }
+
+    const mdFiles = await walkMarkdownFiles(dirAbs);
+    if (mdFiles.length === 0) continue;
+
+    const topicName = e.name;
+    const topicId = `project:${topicName}`;
+    const dirReadmeAbs = path.join(dirAbs, 'README.md');
+    let dirIndexDoc = null;
+    let dirDesc = '';
+    if (fsSync.existsSync(dirReadmeAbs)) {
+      dirIndexDoc = toPosixRel(path.relative(rootPath, dirReadmeAbs));
+      const head = await readMarkdownHeadMeta(dirReadmeAbs);
+      dirDesc = head.description || '';
+    }
+    ensureTopicMeta(topicId, topicName, 'project', {
+      description: dirDesc,
+      indexDoc: dirIndexDoc,
+      order: siblingOrder,
+    });
+    siblingOrder += 1;
+
+    for (const abs of mdFiles) {
+      const rel = toPosixRel(path.relative(rootPath, abs));
+      const relInsideDir = toPosixRel(path.relative(dirAbs, abs));
+      if (isPlanDocument('design', '', rel)) continue;
+      // Skip folder root README when other docs exist (it is surfaced via topic indexDoc shortcut)
+      if (relInsideDir.toLowerCase() === 'readme.md' && mdFiles.length > 1) continue;
+
+      const parts = relInsideDir.split('/');
+      const subtopic = parts.length > 1 ? parts.slice(0, -1).join(' / ') : undefined;
+      const isSubReadme = parts[parts.length - 1].toLowerCase() === 'readme.md';
+      const title = isSubReadme
+        ? (await readMarkdownHeadMeta(abs)).title || `${topicName} 导览`
+        : cleanDocTitle(parts[parts.length - 1]);
+
+      notes.push({
+        title,
+        path: rel,
+        category: classifyNoteCategory(title, rel, topicName.includes('复盘') ? 'report' : 'design'),
+        stepIds: [],
+        segmentId: null,
+        scope: 'project',
+        topic: topicName,
+        subtopic,
+        primaryStepId: null,
+      });
+    }
+  }
+
+  // 3. Parse optional research_index links (enriches titles & marks curated research docs)
+  const curatedResearchPaths = new Set();
   if (researchIndexAbs && fsSync.existsSync(researchIndexAbs)) {
     const raw = await fs.readFile(researchIndexAbs, 'utf8');
     const idxDir = path.dirname(researchIndexAbs);
     const researchSec = extractSection(raw, '1\\.\\s*技术调研[^\\r\\n]*');
     const mechSec = extractSection(raw, '2\\.\\s*项目沉淀[^\\r\\n]*');
     for (const lk of extractLinksFromText(researchSec, idxDir, rootPath)) {
-      out.push({
-        id: lk.path,
+      if (isPlanDocument('research', lk.label, lk.path)) continue;
+      curatedResearchPaths.add(lk.path.toLowerCase());
+      notes.push({
         title: lk.label,
         path: lk.path,
         category: 'research',
         stepIds: [],
         segmentId: null,
         scope: 'notes',
+        primaryStepId: null,
       });
     }
     for (const lk of extractLinksFromText(mechSec, idxDir, rootPath)) {
-      out.push({
-        id: lk.path,
+      if (isPlanDocument('design', lk.label, lk.path)) continue;
+      notes.push({
         title: lk.label,
         path: lk.path,
-        category: 'design',
+        category: classifyNoteCategory(lk.label, lk.path, 'design'),
         stepIds: [],
         segmentId: null,
         scope: 'notes',
+        primaryStepId: null,
       });
     }
   }
-  return out;
+
+  return {
+    notes,
+    notesIndexDoc,
+    notesRootRel,
+    topicMetaById,
+    curatedResearchPaths,
+    watchedExtraDirs: [
+      ...(notesRootAbs ? [notesRootAbs] : []),
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1571,9 +1965,22 @@ export async function loadStepsWorkspace(workspaceRoot) {
       : resolveRelPathSafe(stepsRootAbs, '学习目标执行记录归档.md', rootPath) ||
         resolveRelPathSafe(stepsRootAbs, '开发目标执行记录归档.md', rootPath);
 
-  const notesRootRel = roadmapFm.notes_root || '../笔记';
-  const notesRootAbsCandidate = path.resolve(stepsRootAbs, notesRootRel);
-  const notesRootAbs = fsSync.existsSync(notesRootAbsCandidate) ? notesRootAbsCandidate : null;
+  let notesRootAbs = null;
+  if (roadmapFm.notes_root) {
+    const explicitNotesAbs = path.resolve(stepsRootAbs, String(roadmapFm.notes_root));
+    if (fsSync.existsSync(explicitNotesAbs)) notesRootAbs = explicitNotesAbs;
+  } else {
+    for (const relCand of NOTES_ROOT_CANDIDATES) {
+      const candAbs = path.resolve(stepsRootAbs, relCand);
+      if (fsSync.existsSync(candAbs)) {
+        const st = await fs.stat(candAbs).catch(() => null);
+        if (st?.isDirectory()) {
+          notesRootAbs = candAbs;
+          break;
+        }
+      }
+    }
+  }
 
   const researchIndexDoc = roadmapFm.research_index
     ? resolveRelPathSafe(stepsRootAbs, roadmapFm.research_index, rootPath)
@@ -1592,84 +1999,248 @@ export async function loadStepsWorkspace(workspaceRoot) {
     .map((e) => e.name)
     .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
 
-  const [steps, fixes, extensions, extraNotes] = await Promise.all([
+  const [steps, fixes, extensions, notesCollection] = await Promise.all([
     Promise.all(stepFolders.map((sf) => parseStepDirectory(sf, stepsRootAbs, rootPath))),
     parseFixesLedger(fixesAbs, rootPath),
     parseExtensionsLedger(extensionsAbs, rootPath),
-    collectExtraResearchNotes(notesRootAbs, researchIndexAbs, rootPath),
+    collectWorkspaceNotes({
+      stepsRootAbs,
+      stepsRootRel,
+      notesRootAbs,
+      researchIndexAbs,
+      rootPath,
+    }),
   ]);
 
-  // Build aggregated Design & Research Hub (deduplicated across steps + notes)
+  // Build aggregated Notes Hub (strictly excludes construction plans, raw task logs, and step READMEs)
+  const roadmapDocRel = roadmapAbs ? toPosixRel(path.relative(rootPath, roadmapAbs)) : null;
+  const excludedExactPaths = new Set(
+    [
+      roadmapDocRel,
+      archiveDoc,
+      notesCollection.notesIndexDoc,
+      fixes?.ledgerPath,
+      fixes?.readmePath,
+      extensions?.ledgerPath,
+      extensions?.readmePath,
+    ]
+      .filter(Boolean)
+      .map((p) => p.toLowerCase()),
+  );
+
+  const stepsPrefix = `${stepsRootRel.toLowerCase()}/`;
+  const notesPrefix = notesCollection.notesRootRel
+    ? `${notesCollection.notesRootRel.toLowerCase()}/`
+    : '';
+  const docsParentRel = toPosixRel(path.relative(rootPath, path.dirname(stepsRootAbs)));
+  const docsParentPrefix = docsParentRel ? `${docsParentRel.toLowerCase()}/` : '';
+
+  const isStepOrSegmentReadme = (relPath) => {
+    const low = relPath.toLowerCase();
+    if (!low.startsWith(stepsPrefix)) return false;
+    const sub = relPath.slice(stepsRootRel.length + 1);
+    return /^\d+-[^/]+(?:\/\d+\.\d+-[^/]+)?\/readme\.md$/i.test(sub);
+  };
+
+  const inferLocationMeta = (relPath, rawScope, stepIds) => {
+    const low = relPath.toLowerCase();
+    if (notesPrefix && low.startsWith(notesPrefix)) {
+      const sub = relPath.slice(notesCollection.notesRootRel.length + 1);
+      const parts = sub.split('/');
+      const topic = parts.length > 1 ? parts[0] : '总览与索引';
+      const subtopic = parts.length > 2 ? parts.slice(1, -1).join(' / ') : undefined;
+      return { scope: 'notes', topic, subtopic, primaryStepId: null };
+    }
+    if (low.startsWith(stepsPrefix)) {
+      const sub = relPath.slice(stepsRootRel.length + 1);
+      const mStep = sub.match(/^(\d+)-[^/]+\/(.+)$/);
+      if (mStep) {
+        const ownerStepId = parseInt(mStep[1], 10);
+        const insideStep = mStep[2];
+        const isSeg = /^\d+\.\d+-/.test(insideStep);
+        const isMat = insideStep.startsWith('材料/');
+        return {
+          scope: isSeg ? 'segment' : 'step',
+          topic: undefined,
+          subtopic: isMat ? '材料' : undefined,
+          primaryStepId: ownerStepId,
+        };
+      }
+      return {
+        scope: 'registry',
+        topic: '台账归档与复盘',
+        subtopic: undefined,
+        primaryStepId: null,
+      };
+    }
+
+    // External / sibling project doc outside 开发步骤 and notes_root
+    const relFromDocs =
+      docsParentPrefix && low.startsWith(docsParentPrefix)
+        ? relPath.slice(docsParentRel.length + 1)
+        : relPath;
+    const parts = relFromDocs.split('/');
+    let topic = parts.length > 1 ? parts[0] : '项目总览';
+    let subtopic;
+    if (parts.length >= 3 && !SIBLING_KNOWLEDGE_DIRS.has(parts[0])) {
+      topic = `${parts[0]} · ${parts[1]}`;
+      if (parts.length >= 4) subtopic = parts[2];
+    } else if (parts.length >= 3) {
+      subtopic = parts.slice(1, -1).join(' / ');
+    }
+    return {
+      scope: rawScope === 'registry' ? 'registry' : 'project',
+      topic,
+      subtopic,
+      primaryStepId: null,
+    };
+  };
+
+  const topicMetaById = notesCollection.topicMetaById;
+  const ensureExternalTopicMeta = (scope, topicName) => {
+    if (!topicName || (scope !== 'notes' && scope !== 'project')) return;
+    const id = `${scope}:${topicName}`;
+    if (!topicMetaById.has(id)) {
+      topicMetaById.set(id, {
+        id,
+        name: topicName,
+        section: scope,
+        description: '',
+        indexDoc: null,
+        order: scope === 'notes' ? 250 : 400,
+      });
+    }
+  };
+
   const hubByPath = new Map();
-  const upsertHubDoc = (doc) => {
+  const upsertHubNote = (doc, { preferTitle = false } = {}) => {
     if (!doc?.path || doc.category === 'log') return;
+    if (isPlanDocument(doc.category, doc.title, doc.path)) return;
     const key = doc.path.toLowerCase();
+    if (excludedExactPaths.has(key)) return;
+    if (isStepOrSegmentReadme(doc.path)) return;
+
+    const loc = inferLocationMeta(doc.path, doc.scope, doc.stepIds);
+    const resolvedTopic = doc.topic || loc.topic;
+    const resolvedSubtopic = doc.subtopic || loc.subtopic;
+    const resolvedScope = doc.scope === 'notes' && loc.scope === 'notes' ? 'notes' : loc.scope;
+    const resolvedCategory = notesCollection.curatedResearchPaths.has(key)
+      ? 'research'
+      : classifyNoteCategory(doc.title, doc.path, doc.category);
+
+    ensureExternalTopicMeta(resolvedScope, resolvedTopic);
+
     const existing = hubByPath.get(key);
     if (existing) {
       for (const sid of doc.stepIds || []) {
         if (!existing.stepIds.includes(sid)) existing.stepIds.push(sid);
       }
       existing.stepIds.sort((a, b) => a - b);
-      // Prefer 'research' or 'plan' over generic 'design' if both seen
-      if (existing.category === 'design' && (doc.category === 'research' || doc.category === 'plan')) {
-        existing.category = doc.category;
+      if (!existing.segmentId && doc.segmentId) {
+        existing.segmentId = doc.segmentId;
+      }
+      if (preferTitle && doc.title && doc.title.trim()) {
+        existing.title = doc.title.trim();
+      } else if (
+        doc.title &&
+        existing.title &&
+        existing.title.toLowerCase() === 'readme' &&
+        doc.title.toLowerCase() !== 'readme'
+      ) {
+        existing.title = doc.title.trim();
+      }
+      if (notesCollection.curatedResearchPaths.has(key)) {
+        existing.category = 'research';
+      } else if (existing.category === 'design' && (resolvedCategory === 'research' || resolvedCategory === 'report' || resolvedCategory === 'guide')) {
+        existing.category = resolvedCategory;
       }
       return;
     }
-    hubByPath.set(key, {
-      ...doc,
+
+    const entry = {
+      title: doc.title || cleanDocTitle(path.basename(doc.path)),
+      path: doc.path,
+      category: resolvedCategory,
       stepIds: [...(doc.stepIds || [])],
-    });
+      segmentId: doc.segmentId || null,
+      scope: resolvedScope,
+      ...(resolvedTopic ? { topic: resolvedTopic } : {}),
+      ...(resolvedSubtopic ? { subtopic: resolvedSubtopic } : {}),
+      ...(loc.primaryStepId != null ? { primaryStepId: loc.primaryStepId } : {}),
+    };
+    hubByPath.set(key, entry);
   };
 
+  // Seed dedicated notes & sibling knowledge folders first so curated topic metadata wins
+  for (const nd of notesCollection.notes) upsertHubNote(nd);
+  // Merge step & segment non-plan notes (enriching stepIds & adding step-owned notes)
   for (const step of steps) {
-    for (const d of step.docs) upsertHubDoc(d);
+    for (const d of step.docs) upsertHubNote(d);
   }
-  for (const nd of extraNotes) upsertHubDoc(nd);
   if (fixes?.relatedDocs) {
     for (const rd of fixes.relatedDocs) {
-      upsertHubDoc({
-        id: rd.path,
+      if (isPlanDocument(rd.category, rd.title, rd.path)) continue;
+      upsertHubNote({
         title: rd.title,
         path: rd.path,
-        category: rd.category === 'plan' ? 'plan' : 'report',
+        category: rd.category === 'research' ? 'research' : 'report',
         stepIds: [],
         segmentId: null,
         scope: 'registry',
+        topic: '台账归档与复盘',
       });
     }
   }
   if (fixes?.archives) {
     for (const ar of fixes.archives) {
-      if (ar.docPath) {
-        upsertHubDoc({
-          id: ar.docPath,
-          title: `${ar.title}（归档施工记录）`,
+      if (ar.docPath && !isPlanDocument('report', ar.title, ar.docPath)) {
+        upsertHubNote({
+          title: `${ar.title}（归档复盘）`,
           path: ar.docPath,
           category: 'report',
           stepIds: [],
           segmentId: null,
           scope: 'registry',
+          topic: '台账归档与复盘',
         });
       }
     }
   }
 
   const hubItems = Array.from(hubByPath.values());
-  const catOrder = { plan: 0, research: 1, design: 2, report: 3 };
+  const catOrder = { research: 0, guide: 1, design: 2, report: 3 };
   hubItems.sort((a, b) => {
-    const sa = a.stepIds.length > 0 ? Math.max(...a.stepIds) : -1;
-    const sb = b.stepIds.length > 0 ? Math.max(...b.stepIds) : -1;
-    if (sa !== sb) return sb - sa; // Active & newest steps first (15 -> 14 -> 13 ...), general notes after
-    // Within the same step, put step-level & notes docs ahead of segment-level sub-docs
-    const aIsTop = a.segmentId ? 1 : 0;
-    const bIsTop = b.segmentId ? 1 : 0;
-    if (aIsTop !== bIsTop) return aIsTop - bIsTop;
+    const scopeRank = { notes: 0, project: 1, step: 2, segment: 3, registry: 4 };
+    const srA = scopeRank[a.scope] ?? 9;
+    const srB = scopeRank[b.scope] ?? 9;
+    if (srA !== srB) return srA - srB;
+    if (a.scope === 'step' || a.scope === 'segment') {
+      const sa = a.primaryStepId ?? (a.stepIds.length > 0 ? Math.max(...a.stepIds) : -1);
+      const sb = b.primaryStepId ?? (b.stepIds.length > 0 ? Math.max(...b.stepIds) : -1);
+      if (sa !== sb) return sb - sa;
+      const aIsTop = a.segmentId ? 1 : 0;
+      const bIsTop = b.segmentId ? 1 : 0;
+      if (aIsTop !== bIsTop) return aIsTop - bIsTop;
+    }
     const ca = catOrder[a.category] ?? 9;
     const cb = catOrder[b.category] ?? 9;
     if (ca !== cb) return ca - cb;
     return a.title.localeCompare(b.title, 'zh-Hans-CN', { numeric: true });
   });
+
+  // Only emit topic metadata for topics that actually have >= 1 note
+  const activeTopicIds = new Set(
+    hubItems
+      .filter((d) => (d.scope === 'notes' || d.scope === 'project') && d.topic)
+      .map((d) => `${d.scope}:${d.topic}`),
+  );
+  const topics = Array.from(topicMetaById.values())
+    .filter((t) => activeTopicIds.has(t.id))
+    .sort((a, b) => {
+      if (a.section !== b.section) return a.section === 'notes' ? -1 : 1;
+      if (a.order !== b.order) return a.order - b.order;
+      return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true });
+    });
 
   // Compute global stats & active nextFocus pointer
   let completedSteps = 0;
@@ -1749,7 +2320,10 @@ export async function loadStepsWorkspace(workspaceRoot) {
   }
 
   const currentPosSec = extractSection(roadmapBody, '当前位置');
-  const watchDirs = [stepsRootAbs, ...(notesRootAbs ? [notesRootAbs] : [])];
+  const watchDirs = [
+    stepsRootAbs,
+    ...discoverExtraNoteWatchDirs(stepsRootAbs, roadmapFm.notes_root || null),
+  ];
 
   return {
     found: true,
@@ -1785,8 +2359,9 @@ export async function loadStepsWorkspace(workspaceRoot) {
       closedFixes: fixes ? fixes.counts.closed : 0,
       totalFixes: fixes ? fixes.counts.total : 0,
       totalExtensions: extensions ? extensions.counts.total : 0,
-      totalDesignDocs: hubItems.filter((d) => d.category === 'plan' || d.category === 'design').length,
+      totalDesignDocs: hubItems.filter((d) => d.category === 'design' || d.category === 'guide').length,
       totalResearchDocs: hubItems.filter((d) => d.category === 'research' || d.category === 'report').length,
+      totalNotes: hubItems.length,
       nextFocus,
     },
     steps: steps.map(summarizeStepForOverview),
@@ -1794,6 +2369,9 @@ export async function loadStepsWorkspace(workspaceRoot) {
     extensions,
     docsHub: {
       items: hubItems,
+      notesIndexDoc: notesCollection.notesIndexDoc,
+      notesRootRel: notesCollection.notesRootRel,
+      topics,
     },
   };
 }

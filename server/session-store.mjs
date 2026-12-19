@@ -37,6 +37,18 @@ export function buildSegmentSessionTags(segmentId) {
   return id ? ['agy-steps', `seg:${id}`] : ['agy-steps'];
 }
 
+export function buildStepSessionTitle(stepId, stepTitle) {
+  const id = stepId != null ? String(stepId).trim() : '';
+  const title = String(stepTitle || '').trim();
+  const full = title ? `整步 ${id} · ${title}` : `整步 ${id}`;
+  return full.length > 72 ? `${full.slice(0, 71)}…` : full;
+}
+
+export function buildStepSessionTags(stepId) {
+  const id = stepId != null ? String(stepId).trim() : '';
+  return id ? ['agy-steps', `step:${id}`] : ['agy-steps'];
+}
+
 export function buildDefaultStepBranch(stepId) {
   const id = stepId != null ? String(stepId).trim() : '';
   return id ? `step/${id}` : '';
@@ -118,10 +130,13 @@ export function buildConstructionPrompt({
     `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 直接在 \`${segBranch}\` 上单笔提交」闭环推进；不再为 \`${segId}.K\` 单独新建文档或子文件夹，小步骤摘要记在段 \`${segId}\` README，大白话记录改动要点、关键落点文件与验收结果写入该笔 commit 正文，标题统一使用 \`type(${segId}.K): 摘要\`。`,
   );
   lines.push(
-    `3. 全部小步骤完成后停在 \`${segBranch}\`，暂不合并也不提前把段/步骤标完结，等待通过 \`/step-finish ${segId}\` 完成验收并将 \`${segBranch}\` 合并回 \`${stepBranch || 'main'}\`。`,
+    `3. 全部小步骤与整段回归验收通过后，用大白话列出结果与证据并给出「是否通过并执行 \`/step-finish ${segId}\` 合回 \`${stepBranch || 'main'}\`」编号选择（默认推荐放第 1 项，不提前把文档改完结）。`,
   );
   lines.push(
-    '4. **全程用大白话写清**：施工计划、段文档摘要、commit 标题与正文以及汇报均用普通人一眼看懂的大白话，不堆术语或代码符号墙。',
+    '4. **3 分钟超时自动按默认推进**：凡需要用户做方案选择或判断验收是否通过，禁止使用无超时的阻塞询问；统一在正文给出编号选项（默认项为第 1 项）并用 3 分钟定时唤醒（`DurationSeconds: 180`、`TimerCondition: "any"`），3 分钟内有回复按用户意见办，未回复则自动按默认项继续完成直至 `/step-finish` 收官，确保无人值守不会中途断掉。',
+  );
+  lines.push(
+    '5. **全程用大白话写清**：施工计划、段文档摘要、commit 标题与正文以及汇报均用普通人一眼看懂的大白话，不堆术语或代码符号墙。',
   );
   return lines.join('\n');
 }
@@ -162,7 +177,10 @@ export function buildStepLaunchPrompt({
     `2. 每个中步骤验收通过后，同步该段文档为收官并用 \`git merge --no-ff\` 合并回 \`${stepBranch}\`（删除已合入的 \`step/N.M\`），下一段再从更新后的 \`${stepBranch}\` 分叉。`,
   );
   lines.push(
-    `3. 本大步骤全部中步骤在 \`${stepBranch}\` 汇总完成后，停留等待 \`/step-finish ${stepId}\` 整步验收并合并回 \`main\`。全程使用大白话记录。`,
+    `3. 本大步骤全部中步骤在 \`${stepBranch}\` 汇总并跑完回归后，给出大白话整步验收选择（默认项为通过并执行 \`/step-finish ${stepId}\` 合并回 \`main\`）。`,
+  );
+  lines.push(
+    '4. **3 分钟超时自动按默认推进**：执行期间凡遇待定方案选择或验收「是否通过」判断，禁止使用无超时的阻塞询问；统一在正文给编号选项（默认项放第 1 项）并设 3 分钟定时唤醒，3 分钟未回复自动按默认项执行直至整步收官，确保无人值守完整做完不中断。全程使用大白话记录。',
   );
   return lines.join('\n');
 }

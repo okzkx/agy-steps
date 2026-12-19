@@ -33,12 +33,15 @@ import {
   buildStepFinishCommand,
   buildStepFinishPrompt,
   buildStepLaunchPrompt,
+  buildStepSessionTags,
+  buildStepSessionTitle,
   extractSegmentIdFromTags,
   extractSegmentIdFromText,
   isRawPromptLikeText,
   resolveWorkspaceSessions,
   sanitizeSingleLineTitle,
 } from './session-store.mjs';
+import { writeSystemClipboard } from './clipboard.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -119,8 +122,17 @@ async function testEngineDirect() {
   assert.equal(data.extensions.counts.total, 18, 'Extensions should have 18 items');
   assert.ok(data.extensions.promotedHistory.length >= 5, 'Should include promoted history entries');
 
-  // Check docs hub
-  assert.ok(data.docsHub.items.length >= 80, `DocsHub should have >= 80 docs, got ${data.docsHub.items.length}`);
+  // Check docs hub (strictly excludes construction plans)
+  assert.ok(data.docsHub.items.length >= 80, `DocsHub should have >= 80 notes, got ${data.docsHub.items.length}`);
+  assert.equal(
+    data.docsHub.items.filter((d) => d.category === 'plan' || d.path.includes('施工计划')).length,
+    0,
+    'Notes hub must never include construction plans (施工计划)',
+  );
+  assert.ok(
+    Array.isArray(data.docsHub.topics) && data.docsHub.topics.length >= 5,
+    'Notes hub should populate categorized topic metadata',
+  );
 
   // Check payload byte budget (< 300 KiB, safely under Antigravity 1 MiB trajectory cap)
   const payloadBytes = Buffer.byteLength(JSON.stringify(data), 'utf8');
@@ -326,6 +338,176 @@ async function testEngineDirect() {
   } finally {
     await fs.rm(synRoot, { recursive: true, force: true }).catch(() => {});
   }
+
+  // Synthetic notes categorization & construction plan exclusion test
+  const notesRootTest = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-notes-'));
+  try {
+    const stepsDir = path.join(notesRootTest, '.agents', 'docs', '开发步骤');
+    const step1Dir = path.join(stepsDir, '1-渲染管线');
+    const seg11Dir = path.join(step1Dir, '1.1-阴影搭建');
+    const notesDir = path.join(notesRootTest, '.agents', 'docs', '笔记');
+    const lightingDir = path.join(notesDir, '光照与材质');
+    const syncDir = path.join(notesDir, '同步与队列');
+    const readingDir = path.join(notesRootTest, '.agents', 'docs', '阅读路线');
+    const fixesDir = path.join(stepsDir, '待修复清单');
+    await Promise.all([
+      fs.mkdir(seg11Dir, { recursive: true }),
+      fs.mkdir(lightingDir, { recursive: true }),
+      fs.mkdir(syncDir, { recursive: true }),
+      fs.mkdir(readingDir, { recursive: true }),
+      fs.mkdir(fixesDir, { recursive: true }),
+    ]);
+
+    await fs.writeFile(
+      path.join(stepsDir, '学习目标实现步骤.md'),
+      [
+        '---',
+        'schema: agy-steps/v1',
+        'kind: roadmap',
+        'project: notes-demo',
+        'title: 笔记分类测试',
+        'current_step: 1',
+        'next_segment: "1.1"',
+        'notes_root: ../笔记',
+        '---',
+        '# 笔记分类测试',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(notesDir, 'README.md'),
+      [
+        '# 专题笔记目录',
+        '',
+        '| 目录 | 说明 |',
+        '|---|---|',
+        '| [同步与队列](同步与队列/) | 帧间屏障与信号量同步机制 |',
+        '| [光照与材质](光照与材质/) | PBR、阴影与色调映射专题 |',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(path.join(syncDir, '同步模型.md'), '# 同步模型\n\n核心机制说明。\n', 'utf8');
+    await fs.writeFile(
+      path.join(lightingDir, 'README.md'),
+      '# 光照与材质专题导航\n\n集中整理直接光与全局光照笔记。\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(lightingDir, '虚拟阴影贴图调研.md'),
+      '# 虚拟阴影贴图调研\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(lightingDir, '施工计划：不应进入笔记的草稿.md'),
+      '# 施工计划草稿\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(readingDir, 'README.md'),
+      '# 代码阅读路线\n\n按模块顺序阅读源码。\n',
+      'utf8',
+    );
+    await fs.writeFile(path.join(readingDir, '地基.md'), '# 地基\n', 'utf8');
+    await fs.writeFile(
+      path.join(step1Dir, 'README.md'),
+      [
+        '---',
+        'schema: agy-steps/v1',
+        'kind: step',
+        'id: 1',
+        'title: 渲染管线',
+        'status: in_progress',
+        'docs:',
+        '  plans:',
+        '    - title: 施工计划：渲染管线总纲',
+        '      path: 施工计划：渲染管线总纲.md',
+        '  research:',
+        '    - title: 虚拟阴影贴图调研',
+        '      path: ../../笔记/光照与材质/虚拟阴影贴图调研.md',
+        '---',
+        '# 步骤 1：渲染管线',
+      ].join('\n'),
+      'utf8',
+    );
+    await fs.writeFile(path.join(step1Dir, '施工计划：渲染管线总纲.md'), '# 施工计划\n', 'utf8');
+    await fs.writeFile(
+      path.join(seg11Dir, 'README.md'),
+      '---\nschema: agy-steps/v1\nkind: segment\nid: "1.1"\nstep: 1\ntitle: 阴影搭建\nstatus: in_progress\n---\n# 1.1\n',
+      'utf8',
+    );
+    await fs.writeFile(path.join(seg11Dir, '施工计划：阴影搭建.md'), '# 施工计划\n', 'utf8');
+    await fs.writeFile(path.join(seg11Dir, '阴影管线流程导读.md'), '# 流程导读\n', 'utf8');
+    await fs.writeFile(path.join(seg11Dir, '1.1.2-压测报告.md'), '# 压测报告\n', 'utf8');
+    await fs.writeFile(
+      path.join(fixesDir, '待修复清单.md'),
+      [
+        '---',
+        'schema: agy-steps/v1',
+        'kind: fixes',
+        'related_docs:',
+        '  - title: 施工计划：批量修复方案',
+        '    path: ../1-渲染管线/施工计划：渲染管线总纲.md',
+        '    category: plan',
+        '---',
+        '# 待修复清单',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const notesWs = await loadStepsWorkspace(notesRootTest);
+    const hub = notesWs.docsHub;
+    assert.equal(hub.notesIndexDoc, '.agents/docs/笔记/README.md');
+    assert.equal(
+      hub.items.filter((d) => d.category === 'plan' || d.path.includes('施工计划') || d.title.includes('施工计划')).length,
+      0,
+      'Construction plans must be excluded from docsHub even when referenced by steps, notes dir, or fixes',
+    );
+    assert.ok(
+      hub.items.some((d) => d.path.endsWith('同步与队列/同步模型.md') && d.topic === '同步与队列' && d.category === 'design'),
+      'All notes inside notes_root should be discovered and tagged with their topic',
+    );
+    assert.ok(
+      hub.items.some(
+        (d) =>
+          d.path.endsWith('光照与材质/虚拟阴影贴图调研.md') &&
+          d.topic === '光照与材质' &&
+          d.category === 'research' &&
+          d.stepIds.includes(1),
+      ),
+      'Cross-step research notes should keep topic metadata and merge linked stepIds',
+    );
+    assert.ok(
+      hub.items.some((d) => d.path.endsWith('阅读路线/地基.md') && d.scope === 'project' && d.topic === '阅读路线' && d.category === 'guide'),
+      'Sibling knowledge directories (e.g. 阅读路线) should be discovered as project topics',
+    );
+    assert.ok(
+      hub.items.some((d) => d.path.endsWith('阴影管线流程导读.md') && d.category === 'guide' && d.primaryStepId === 1),
+      'Step flow guide should be categorized as guide with primaryStepId',
+    );
+    assert.ok(
+      hub.items.some((d) => d.path.endsWith('1.1.2-压测报告.md') && d.category === 'report' && d.primaryStepId === 1),
+      'Verification/benchmark reports should be categorized as report',
+    );
+    // Verify topic ordering and descriptions parsed from 笔记/README.md
+    const notesTopics = (hub.topics || []).filter((t) => t.section === 'notes');
+    assert.equal(notesTopics[0]?.name, '同步与队列', 'Topic ordering should follow notes/README.md table');
+    assert.ok(notesTopics[0]?.description?.includes('信号量'), 'Topic description should be parsed from notes/README.md');
+    assert.equal(notesTopics[1]?.name, '光照与材质');
+    assert.ok(notesTopics[1]?.indexDoc?.endsWith('光照与材质/README.md'), 'Subfolder README should attach as topic indexDoc');
+    // Verify construction plans are STILL available inside step detail and roadmap
+    const step1Detail = await loadStepDetail(notesRootTest, 1);
+    assert.ok(
+      step1Detail.docs.some((d) => d.category === 'plan' && d.path.includes('施工计划：渲染管线总纲')),
+      'Step detail must keep construction plans intact',
+    );
+    assert.ok(
+      step1Detail.segments[0]?.planDoc?.includes('施工计划：阴影搭建'),
+      'Segment planDoc must stay intact',
+    );
+    console.log('[engine] OK — notes topic discovery, categorization, README descriptions, and construction-plan exclusion verified');
+  } finally {
+    await fs.rm(notesRootTest, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 async function testSessionStoreAndAutoDiscovery() {
@@ -355,6 +537,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.ok(prompt.includes('type(13.12.K): 摘要'));
     assert.ok(prompt.includes('不再为 `13.12.K` 单独新建文档或子文件夹'));
     assert.ok(prompt.includes('/step-finish 13.12'));
+    assert.ok(prompt.includes('3 分钟'));
     assert.ok(prompt.includes('全程用大白话写清'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
@@ -373,6 +556,7 @@ async function testSessionStoreAndAutoDiscovery() {
     assert.ok(stepLaunch.startsWith('/step-work 13\n'));
     assert.ok(stepLaunch.includes('step/13'));
     assert.ok(stepLaunch.includes('/step-finish 13'));
+    assert.ok(stepLaunch.includes('3 分钟'));
 
     const closeout = buildCloseoutPrompt({
       segmentId: '13.12',
@@ -1779,6 +1963,17 @@ async function testMcpServerRoundtrip() {
         'wsPlain should be removed from monitoredWorkspaces',
       );
 
+      const openNotesTabRes = await client.callTool({
+        name: 'open_steps_view',
+        arguments: { rootPath: wsWithSteps, tab: 'notes' },
+      });
+      assert.notEqual(openNotesTabRes.isError, true, 'open_steps_view(tab=notes) should succeed');
+      assert.equal(
+        openNotesTabRes.structuredContent?.initialTab,
+        'docs',
+        'tab=notes alias should map cleanly to initialTab=docs',
+      );
+
       const prefsRes = await client.callTool({
         name: 'steps_save_prefs',
         arguments: { sidebarOpen: false, sidebarWidth: 300, projectSort: 'status' },
@@ -1791,6 +1986,11 @@ async function testMcpServerRoundtrip() {
       await fs.rm(tmpMonRoot, { recursive: true, force: true }).catch(() => {});
     }
 
+    const listedTools = await client.listTools();
+    const toolNames = new Set((listedTools.tools || []).map((t) => t.name));
+    assert.ok(toolNames.has('steps_launch_step_session'), 'steps_launch_step_session tool should be registered');
+    assert.ok(toolNames.has('steps_copy_clipboard'), 'steps_copy_clipboard tool should be registered');
+
     console.log('[mcp] OK — tools, UI resource, open_steps_view, steps_resolve_active, monitored workspaces, and segment sessions verified');
   } finally {
     await client.close();
@@ -1798,8 +1998,46 @@ async function testMcpServerRoundtrip() {
   }
 }
 
+async function testStepSessionAndClipboardHelpers() {
+  assert.equal(buildStepSessionTitle(16, '场景管理'), '整步 16 · 场景管理');
+  assert.deepEqual(buildStepSessionTags(16), ['agy-steps', 'step:16']);
+
+  const calls = [];
+  const winRes = await writeSystemClipboard('/step-work 16\n场景管理', {
+    platform: 'win32',
+    runner: async (cmd, args, text) => {
+      calls.push({ cmd, args, text });
+      return { ok: true };
+    },
+  });
+  assert.equal(winRes.ok, true, 'win32 clipboard helper should succeed');
+  assert.equal(winRes.method, 'powershell');
+  assert.equal(calls[0].cmd, 'powershell.exe');
+  assert.equal(calls[0].text, '/step-work 16\n场景管理');
+
+  const macRes = await writeSystemClipboard('hello', {
+    platform: 'darwin',
+    runner: async (cmd) => ({ ok: cmd === 'pbcopy' }),
+  });
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.method, 'pbcopy');
+
+  const linuxRes = await writeSystemClipboard('hello', {
+    platform: 'linux',
+    runner: async (cmd) => (cmd === 'xclip' ? { ok: true } : { ok: false, error: 'not found' }),
+  });
+  assert.equal(linuxRes.ok, true);
+  assert.equal(linuxRes.method, 'xclip');
+
+  const emptyRes = await writeSystemClipboard('');
+  assert.equal(emptyRes.ok, false, 'empty clipboard text should fail cleanly');
+
+  console.log('[helpers] OK — step session title/tags and cross-platform clipboard helper verified');
+}
+
 await testEngineDirect();
 await testSessionStoreAndAutoDiscovery();
 await testGitTraceability();
+await testStepSessionAndClipboardHelpers();
 await testMcpServerRoundtrip();
 console.log('ALL SMOKE TESTS PASSED');
