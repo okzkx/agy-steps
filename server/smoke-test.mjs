@@ -1705,7 +1705,93 @@ async function testMcpServerRoundtrip() {
       console.log(`[mcp] SKIP bevy workspace roundtrip — ${BEVY_ROOT} not present on this machine`);
     }
 
-    console.log('[mcp] OK — tools, UI resource, open_steps_view, steps_resolve_active, and segment sessions verified');
+    // Verify monitoredWorkspaces lifecycle, batch add, pin, remove, status summaries, and sidebar prefs
+    const tmpMonRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-mon-'));
+    try {
+      const wsWithSteps = path.join(tmpMonRoot, 'demo-roadmap-proj');
+      const wsPlain = path.join(tmpMonRoot, 'demo-plain-proj');
+      const wsMissing = path.join(tmpMonRoot, 'nonexistent-proj');
+      await fs.mkdir(path.join(wsWithSteps, '.agents', 'docs', '开发步骤', '01-起步'), { recursive: true });
+      await fs.mkdir(wsPlain, { recursive: true });
+      await fs.writeFile(
+        path.join(wsWithSteps, '.agents', 'docs', '开发步骤', '开发目标实现步骤.md'),
+        `---\nproject: DemoRoadmap\n---\n# DemoRoadmap 开发步骤\n\n## 总进度\n\n| 步骤 | 名称 | 状态 |\n| --- | --- | --- |\n| 01 | 起步 | 🚧 进行中 |\n`,
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(wsWithSteps, '.agents', 'docs', '开发步骤', '01-起步', 'README.md'),
+        `# 01 起步\n\n> 状态：🚧 进行中\n\n| 分段 | 名称 | 状态 |\n| --- | --- | --- |\n| 1.1 | 初始化骨架 | 🚧 施工中 |\n`,
+        'utf8',
+      );
+
+      const addBatchRes = await client.callTool({
+        name: 'steps_list_workspaces',
+        arguments: { addPaths: [wsWithSteps, wsPlain] },
+      });
+      assert.notEqual(addBatchRes.isError, true, 'addPaths should succeed');
+      const monList1 = addBatchRes.structuredContent?.monitoredWorkspaces || [];
+      assert.ok(
+        monList1.some((m) => m.path.toLowerCase() === wsWithSteps.toLowerCase()),
+        'wsWithSteps should be in monitoredWorkspaces',
+      );
+      assert.ok(
+        monList1.some((m) => m.path.toLowerCase() === wsPlain.toLowerCase()),
+        'wsPlain should be in monitoredWorkspaces',
+      );
+
+      const pinMonRes = await client.callTool({
+        name: 'steps_list_workspaces',
+        arguments: { togglePinPath: wsWithSteps },
+      });
+      assert.notEqual(pinMonRes.isError, true);
+      const pinnedItem = (pinMonRes.structuredContent?.monitoredWorkspaces || []).find(
+        (m) => m.path.toLowerCase() === wsWithSteps.toLowerCase(),
+      );
+      assert.equal(pinnedItem?.isPinned, true, 'wsWithSteps should be marked pinned');
+
+      const statusRes = await client.callTool({
+        name: 'steps_workspaces_status',
+        arguments: { rootPaths: [wsWithSteps, wsPlain, wsMissing], forceRefresh: true },
+      });
+      assert.notEqual(statusRes.isError, true, 'steps_workspaces_status should succeed');
+      const sums = statusRes.structuredContent?.summaries || [];
+      assert.equal(sums.length, 3, 'should return 3 workspace summaries');
+      const sSteps = sums.find((s) => s.path.toLowerCase() === wsWithSteps.toLowerCase());
+      const sPlain = sums.find((s) => s.path.toLowerCase() === wsPlain.toLowerCase());
+      const sMiss = sums.find((s) => s.path.toLowerCase() === wsMissing.toLowerCase());
+      assert.equal(sSteps?.hasSteps, true, 'wsWithSteps should have hasSteps=true');
+      assert.equal(sSteps?.health, 'in_progress', 'wsWithSteps should be in_progress');
+      assert.equal(sSteps?.totalSteps, 1, 'wsWithSteps should report 1 total step');
+      assert.equal(sPlain?.hasSteps, false, 'wsPlain should have hasSteps=false');
+      assert.equal(sPlain?.health, 'nosteps', 'wsPlain should have health=nosteps');
+      assert.equal(sMiss?.exists, false, 'wsMissing should have exists=false');
+      assert.equal(sMiss?.health, 'missing', 'wsMissing should have health=missing');
+
+      const remMonRes = await client.callTool({
+        name: 'steps_list_workspaces',
+        arguments: { removePath: wsPlain },
+      });
+      assert.notEqual(remMonRes.isError, true);
+      assert.ok(
+        !(remMonRes.structuredContent?.monitoredWorkspaces || []).some(
+          (m) => m.path.toLowerCase() === wsPlain.toLowerCase(),
+        ),
+        'wsPlain should be removed from monitoredWorkspaces',
+      );
+
+      const prefsRes = await client.callTool({
+        name: 'steps_save_prefs',
+        arguments: { sidebarOpen: false, sidebarWidth: 300, projectSort: 'status' },
+      });
+      assert.notEqual(prefsRes.isError, true);
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.sidebarOpen, false);
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.sidebarWidth, 300);
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.projectSort, 'status');
+    } finally {
+      await fs.rm(tmpMonRoot, { recursive: true, force: true }).catch(() => {});
+    }
+
+    console.log('[mcp] OK — tools, UI resource, open_steps_view, steps_resolve_active, monitored workspaces, and segment sessions verified');
   } finally {
     await client.close();
     await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});

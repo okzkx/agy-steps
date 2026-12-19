@@ -16,6 +16,7 @@ import { z } from 'zod';
 import {
   StateStore,
   discoverStepsRoot,
+  getParentHint,
   loadStepDetail,
   loadStepsWorkspace,
   normalizePathKey,
@@ -23,6 +24,7 @@ import {
   readWorkspaceDoc,
   resolveDirectory,
   scanSubfolders,
+  summarizeStepsWorkspace,
 } from './steps-engine.mjs';
 import { StepsMonitor } from './steps-monitor.mjs';
 import { GitTracker, resolveCommitStepContext } from './git-tracker.mjs';
@@ -106,7 +108,215 @@ const autoCommitRunner = new AutoCommitRunner({
 const transcriptInferenceCache = new Map();
 const convProjectIdCache = new Map();
 const workspaceSegmentsCache = new Map();
+const workspaceSummaryCache = new Map();
+const SUMMARY_CACHE_TTL_MS = 10_000;
 let rootsRevision = 0;
+
+function getCachedWorkspaceSummary(wsPath) {
+  if (!wsPath) return null;
+  const cached = workspaceSummaryCache.get(normalizePathKey(wsPath));
+  if (!cached) return null;
+  return cached.summary;
+}
+
+function primeWorkspaceSummaryCache(rootPath, data, gitContext) {
+  if (!rootPath || !data) return null;
+  const resolved = path.resolve(rootPath);
+  const name = path.basename(resolved) || resolved;
+  const parentHint = getParentHint(resolved);
+  const stats = data.stats;
+  const roadmap = data.roadmap;
+  const hasSteps = Boolean(data.found);
+  const totalSteps = stats?.totalSteps || 0;
+  const completedSteps = stats?.completedSteps || 0;
+  const inProgressSteps = stats?.inProgressSteps || 0;
+  const plannedSteps = stats?.plannedSteps || 0;
+  const totalSegments = stats?.totalSegments || 0;
+  const completedSegments = stats?.completedSegments || 0;
+  const inProgressSegments = stats?.inProgressSegments || 0;
+  const openFixes = stats?.openFixes || 0;
+  const totalExtensions = stats?.totalExtensions || 0;
+
+  let health = 'nosteps';
+  if (hasSteps) {
+    if (inProgressSteps > 0 || inProgressSegments > 0) health = 'in_progress';
+    else if (totalSteps > 0 && completedSteps >= totalSteps) health = 'completed';
+    else if (plannedSteps > 0) health = 'planned';
+    else health = 'completed';
+  }
+
+  const curStepObj = hasSteps
+    ? (roadmap?.currentStep != null && (data.steps || []).find((s) => s.id === roadmap.currentStep)) ||
+      (data.steps || []).find((s) => s.status === 'in_progress') ||
+      (data.steps || []).find((s) => s.status === 'planned') ||
+      null
+    : null;
+
+  const summary = {
+    path: resolved,
+    name,
+    parentHint,
+    exists: true,
+    hasSteps,
+    health,
+    projectTitle: roadmap?.project || name,
+    stepsRootRel: data.stepsRootRel || null,
+    totalSteps,
+    completedSteps,
+    inProgressSteps,
+    plannedSteps,
+    totalSegments,
+    completedSegments,
+    inProgressSegments,
+    openFixes,
+    totalExtensions,
+    currentStepId: curStepObj ? curStepObj.id : roadmap?.currentStep ?? null,
+    currentStepTitle: curStepObj ? curStepObj.title : '',
+    nextSegmentId: stats?.nextFocus?.segmentId || roadmap?.nextSegment || '',
+    nextSegmentTitle: stats?.nextFocus?.segmentTitle || '',
+    updatedAt: roadmap?.updatedAt || '',
+    isGitRepo: Boolean(gitContext?.isGitRepo),
+    gitBranch: gitContext?.currentBranch || '',
+    gitDirtyCount:
+      typeof gitContext?.workingDirtyCount === 'number' ? gitContext.workingDirtyCount : 0,
+    checkedAt: Date.now(),
+    error: null,
+  };
+  workspaceSummaryCache.set(normalizePathKey(resolved), {
+    at: Date.now(),
+    summary,
+  });
+  return summary;
+}
+
+async function readQuickGitPulse(wsPath) {
+  if (!wsPath) return { isGitRepo: false, gitBranch: '', gitDirtyCount: 0 };
+  if (!fsSync.existsSync(path.join(wsPath, '.git'))) {
+    return { isGitRepo: false, gitBranch: '', gitDirtyCount: 0 };
+  }
+  try {
+    const res = await runGit(wsPath, ['status', '--porcelain=v2', '--branch'], {
+      timeoutMs: 2500,
+      allowExitCodes: [0, 128],
+    });
+    if (res.code !== 0) return { isGitRepo: false, gitBranch: '', gitDirtyCount: 0 };
+    let gitBranch = '';
+    let gitDirtyCount = 0;
+    for (const line of res.stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      if (line.startsWith('# branch.head ')) {
+        gitBranch = line.slice('# branch.head '.length).trim();
+      } else if (!line.startsWith('# ')) {
+        gitDirtyCount += 1;
+      }
+    }
+    return { isGitRepo: true, gitBranch, gitDirtyCount };
+  } catch {
+    return { isGitRepo: false, gitBranch: '', gitDirtyCount: 0 };
+  }
+}
+
+async function fetchWorkspaceSummary(wsPath, { forceRefresh = false } = {}) {
+  const key = normalizePathKey(wsPath);
+  const now = Date.now();
+  if (!forceRefresh) {
+    const cached = workspaceSummaryCache.get(key);
+    if (cached && now - cached.at < SUMMARY_CACHE_TTL_MS) {
+      return cached.summary;
+    }
+  }
+  const summary = await summarizeStepsWorkspace(wsPath);
+  if (summary.exists) {
+    const pulse = await readQuickGitPulse(summary.path);
+    summary.isGitRepo = pulse.isGitRepo;
+    summary.gitBranch = pulse.gitBranch;
+    summary.gitDirtyCount = pulse.gitDirtyCount;
+  }
+  workspaceSummaryCache.set(key, { at: Date.now(), summary });
+  if (workspaceSummaryCache.size > 64) {
+    const oldest = workspaceSummaryCache.keys().next().value;
+    if (oldest) workspaceSummaryCache.delete(oldest);
+  }
+  return summary;
+}
+
+async function fetchWorkspaceSummariesBatch(wsPaths, { forceRefresh = false, concurrency = 4 } = {}) {
+  const unique = [];
+  const seen = new Set();
+  for (const p of wsPaths || []) {
+    if (!p || typeof p !== 'string') continue;
+    const resolved = path.resolve(p);
+    const key = normalizePathKey(resolved);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(resolved);
+  }
+  const results = new Array(unique.length);
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), unique.length || 1);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < unique.length) {
+        const idx = cursor;
+        cursor += 1;
+        results[idx] = await fetchWorkspaceSummary(unique[idx], { forceRefresh });
+      }
+    }),
+  );
+  return results;
+}
+
+async function resolveLatestSessionRoot(convMap) {
+  const ws = typeof convMap?.latest?.workspacePath === 'string' ? convMap.latest.workspacePath.trim() : '';
+  if (!ws) return null;
+  return resolveDirectory(ws);
+}
+
+function splitMonitoredAndDiscovered(state, allWorkspaces, clientRoots, extraSummaries = new Map()) {
+  const pinnedSet = new Set((state.pinnedWorkspaces || []).map(normalizePathKey));
+  const wsSet = new Set((clientRoots || []).map((r) => normalizePathKey(r.path)));
+  const recentMap = new Map(
+    (state.recentWorkspaces || []).map((r) => [normalizePathKey(r.path), r]),
+  );
+  const allByKey = new Map((allWorkspaces || []).map((r) => [normalizePathKey(r.path), r]));
+
+  const monitoredRaw = Array.isArray(state.monitoredWorkspaces) ? state.monitoredWorkspaces : [];
+  const monitoredKeys = new Set();
+  const monitoredWorkspaces = [];
+
+  for (const item of monitoredRaw) {
+    if (!item?.path) continue;
+    const resolved = path.resolve(item.path);
+    const key = normalizePathKey(resolved);
+    if (monitoredKeys.has(key)) continue;
+    monitoredKeys.add(key);
+
+    const discoveredMatch = allByKey.get(key);
+    const recentMatch = recentMap.get(key);
+    const summary = extraSummaries.get(key) || getCachedWorkspaceSummary(resolved);
+
+    monitoredWorkspaces.push({
+      path: resolved,
+      name: item.name || path.basename(resolved) || resolved,
+      parentHint: getParentHint(resolved),
+      isPinned: pinnedSet.has(key),
+      isWorkspaceRoot: wsSet.has(key),
+      hasSteps: Boolean(summary ? summary.hasSteps : discoveredMatch?.hasSteps),
+      addedAt: item.addedAt || 0,
+      lastOpened: recentMatch?.lastOpened || 0,
+      summary: summary || null,
+    });
+  }
+
+  const discoveredWorkspaces = (allWorkspaces || [])
+    .filter((r) => !monitoredKeys.has(normalizePathKey(r.path)))
+    .map((r) => ({
+      ...r,
+      parentHint: getParentHint(r.path),
+    }));
+
+  return { monitoredWorkspaces, discoveredWorkspaces };
+}
 
 function cacheWorkspaceSegments(rootPath, stepsSignature, wsData) {
   if (!rootPath || !wsData?.found) return;
@@ -211,7 +421,13 @@ async function getClientWorkspaceRoots() {
   }
 }
 
-async function buildWorkspaceList(state, clientRoots, convMap = null) {
+async function buildWorkspaceList(
+  state,
+  clientRoots,
+  convMap = null,
+  activeRootHint = null,
+  { includeSiblings = true } = {},
+) {
   const pinnedSet = new Set(state.pinnedWorkspaces.map(normalizePathKey));
   const byKey = new Map();
 
@@ -221,6 +437,7 @@ async function buildWorkspaceList(state, clientRoots, convMap = null) {
     if (existing) {
       existing.isWorkspaceRoot = existing.isWorkspaceRoot || Boolean(entry.isWorkspaceRoot);
       existing.isPinned = existing.isPinned || pinnedSet.has(key);
+      if (entry.hasSteps) existing.hasSteps = true;
       if (entry.lastOpened && (!existing.lastOpened || entry.lastOpened > existing.lastOpened)) {
         existing.lastOpened = entry.lastOpened;
       }
@@ -229,10 +446,11 @@ async function buildWorkspaceList(state, clientRoots, convMap = null) {
     byKey.set(key, {
       path: path.resolve(entry.path),
       name: entry.name || path.basename(entry.path) || entry.path,
+      parentHint: getParentHint(entry.path),
       isWorkspaceRoot: Boolean(entry.isWorkspaceRoot),
       isPinned: pinnedSet.has(key),
       lastOpened: entry.lastOpened || 0,
-      hasSteps: false,
+      hasSteps: Boolean(entry.hasSteps),
     });
   };
 
@@ -245,6 +463,12 @@ async function buildWorkspaceList(state, clientRoots, convMap = null) {
     const valid = await resolveDirectory(r.path);
     if (valid) {
       upsert({ path: valid, name: r.name || path.basename(valid) || valid, lastOpened: r.lastOpened });
+    }
+  }
+  if (Array.isArray(state.monitoredWorkspaces)) {
+    for (const m of state.monitoredWorkspaces) {
+      const valid = await resolveDirectory(m.path);
+      if (valid) upsert({ path: valid, name: m.name || path.basename(valid) || valid });
     }
   }
 
@@ -280,10 +504,20 @@ async function buildWorkspaceList(state, clientRoots, convMap = null) {
     upsert({ path: cwdDir, name: path.basename(cwdDir) || cwdDir });
   }
 
+  if (includeSiblings) {
+    const scanParent = path.dirname(activeRootHint || PLUGIN_ROOT);
+    const siblings = await scanSubfolders(scanParent).catch(() => []);
+    for (const s of siblings) {
+      upsert({ path: s.path, name: s.name, hasSteps: s.hasSteps });
+    }
+  }
+
   const list = Array.from(byKey.values());
   await Promise.all(
     list.map(async (item) => {
-      item.hasSteps = Boolean(await discoverStepsRoot(item.path));
+      if (!item.hasSteps) {
+        item.hasSteps = Boolean(await discoverStepsRoot(item.path));
+      }
     }),
   );
 
@@ -657,13 +891,43 @@ async function resolveDefaultWorkspace(explicitRootPath, extra, opts = {}) {
   if (activeRoot && recordState) {
     latestState = await stateStore.recordOpenedWorkspace(activeRoot);
   }
+  const latestSessionRoot = await resolveLatestSessionRoot(convMap);
+  const isConvScoped = Boolean(convMeta.conversationId);
+
+  if (includeWorkspaceList && !Array.isArray(latestState.monitoredWorkspaces)) {
+    const convTrackedPaths = [];
+    if (convMap && typeof convMap === 'object') {
+      if (convMap.latest?.workspacePath) convTrackedPaths.push(convMap.latest.workspacePath);
+      if (convMap.byProjectId && typeof convMap.byProjectId === 'object') {
+        for (const v of Object.values(convMap.byProjectId)) {
+          if (v?.workspacePath) convTrackedPaths.push(v.workspacePath);
+        }
+      }
+      if (convMap.byConversation && typeof convMap.byConversation === 'object') {
+        for (const v of Object.values(convMap.byConversation)) {
+          if (v?.workspacePath) convTrackedPaths.push(v.workspacePath);
+        }
+      }
+    }
+    const seedPaths = [
+      activeRoot,
+      ...clientRoots.map((r) => r.path),
+      ...convTrackedPaths,
+    ].filter(Boolean);
+    latestState = await stateStore.ensureMonitoredWorkspaces(seedPaths);
+  }
+
   const workspaces = includeWorkspaceList
-    ? await buildWorkspaceList(latestState, clientRoots, convMap)
+    ? await buildWorkspaceList(latestState, clientRoots, convMap, activeRoot, {
+        includeSiblings: !isConvScoped,
+      })
     : [];
 
   return {
     activeRoot,
     workspaces,
+    clientRoots,
+    latestSessionRoot,
     state: latestState,
     convMeta,
     convMap,
@@ -836,8 +1100,16 @@ registerAppTool(
   },
   async (args = {}, extra) => {
     try {
-      const { activeRoot, workspaces, state, resolution, convMeta, convMap } =
-        await resolveDefaultWorkspace(args?.rootPath, extra);
+      const {
+        activeRoot,
+        workspaces,
+        clientRoots,
+        latestSessionRoot,
+        state,
+        resolution,
+        convMeta,
+        convMap,
+      } = await resolveDefaultWorkspace(args?.rootPath, extra);
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
       cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
@@ -854,6 +1126,15 @@ registerAppTool(
           gitContext.workingDirtyCount = repoState.dirtyCount;
         }
       }
+      const activeSummary = primeWorkspaceSummaryCache(activeRoot, data, gitContext);
+      const extraSummaries = new Map();
+      if (activeSummary) extraSummaries.set(normalizePathKey(activeRoot), activeSummary);
+      const { monitoredWorkspaces, discoveredWorkspaces } = splitMonitoredAndDiscovered(
+        state,
+        workspaces,
+        clientRoots,
+        extraSummaries,
+      );
 
       const boundSessionCount = Object.keys(sessionContext.sessionsBySegment || {}).length;
       const activeGitBranchSeg = gitContext?.isGitRepo
@@ -894,6 +1175,9 @@ registerAppTool(
           sessionContext,
           gitContext,
           workspaces,
+          monitoredWorkspaces,
+          discoveredWorkspaces,
+          latestSessionRoot,
           uiPrefs: state.uiPrefs,
           scanRoots: state.scanRoots,
           suggestedScanDir: path.dirname(activeRoot),
@@ -934,15 +1218,16 @@ server.registerTool(
   },
   async ({ hostContextPath, watchRootPath, watchDocPath, forceCheck } = {}, extra) => {
     try {
-      const { activeRoot, resolution, convMeta, convMap } = await resolveDefaultWorkspace(
-        undefined,
-        extra,
-        {
-          hostContextPath: hostContextPath || '',
-          recordState: false,
-          includeWorkspaceList: false,
-        },
-      );
+      const { activeRoot, latestSessionRoot, resolution, convMeta, convMap } =
+        await resolveDefaultWorkspace(
+          undefined,
+          extra,
+          {
+            hostContextPath: hostContextPath || '',
+            recordState: false,
+            includeWorkspaceList: false,
+          },
+        );
 
       const targetRoot = (watchRootPath && (await resolveDirectory(watchRootPath))) || activeRoot;
       let monitorState = null;
@@ -994,7 +1279,14 @@ server.registerTool(
         }
       }
 
-      return appResult({ activeRoot, resolution, monitorState, sessionContext, gitContext });
+      return appResult({
+        activeRoot,
+        latestSessionRoot,
+        resolution,
+        monitorState,
+        sessionContext,
+        gitContext,
+      });
     } catch (err) {
       return appError(err);
     }
@@ -1015,12 +1307,20 @@ server.registerTool(
   async ({ rootPath, hostContextPath, lightweight } = {}, extra) => {
     try {
       const isLight = Boolean(lightweight);
-      const { activeRoot, workspaces, state, resolution, convMeta, convMap } =
-        await resolveDefaultWorkspace(rootPath, extra, {
-          hostContextPath: hostContextPath || '',
-          recordState: !isLight,
-          includeWorkspaceList: !isLight,
-        });
+      const {
+        activeRoot,
+        workspaces,
+        clientRoots,
+        latestSessionRoot,
+        state,
+        resolution,
+        convMeta,
+        convMap,
+      } = await resolveDefaultWorkspace(rootPath, extra, {
+        hostContextPath: hostContextPath || '',
+        recordState: !isLight,
+        includeWorkspaceList: !isLight,
+      });
       const data = await loadStepsWorkspace(activeRoot);
       const monitorState = await stepsMonitor.inspect(data.watchDirs, { forceCheck: true });
       cacheWorkspaceSegments(activeRoot, monitorState.stepsSignature, data);
@@ -1042,14 +1342,27 @@ server.registerTool(
           gitContext.workingDirtyCount = repoState.dirtyCount;
         }
       }
+      const activeSummary = primeWorkspaceSummaryCache(activeRoot, data, gitContext);
+      const extraSummaries = new Map();
+      if (activeSummary) extraSummaries.set(normalizePathKey(activeRoot), activeSummary);
+      const splitLists = isLight
+        ? null
+        : splitMonitoredAndDiscovered(state, workspaces, clientRoots, extraSummaries);
 
       return appResult({
         activeRoot,
+        latestSessionRoot,
         resolution,
         monitorState,
         sessionContext,
         gitContext,
-        ...(isLight ? {} : { workspaces }),
+        ...(isLight
+          ? {}
+          : {
+              workspaces,
+              monitoredWorkspaces: splitLists.monitoredWorkspaces,
+              discoveredWorkspaces: splitLists.discoveredWorkspaces,
+            }),
         uiPrefs: state.uiPrefs,
         scanRoots: state.scanRoots,
         suggestedScanDir: path.dirname(activeRoot),
@@ -1064,9 +1377,11 @@ server.registerTool(
 server.registerTool(
   'steps_list_workspaces',
   {
-    description: 'List, add, pin, or scan local workspaces for development steps.',
+    description: 'List, monitor, add, remove, pin, or scan local workspaces for development steps.',
     inputSchema: z.object({
       addPath: z.string().optional(),
+      addPaths: z.array(z.string()).optional(),
+      removePath: z.string().optional(),
       togglePinPath: z.string().optional(),
       scanDir: z.string().optional(),
     }),
@@ -1074,15 +1389,33 @@ server.registerTool(
   },
   async (args = {}) => {
     try {
-      let state = await stateStore.load();
+      let state = await stateStore.ensureMonitoredWorkspaces([]);
       let addedPath = null;
+      let addedPaths = [];
       let scannedFolders = [];
 
       if (args.addPath) {
         const resolved = await resolveDirectory(args.addPath);
         if (!resolved) return appError(new Error(`不是有效的本地目录：${args.addPath}`));
-        state = await stateStore.recordOpenedWorkspace(resolved);
+        const addRes = await stateStore.addMonitoredWorkspaces([resolved]);
+        state = addRes.state;
         addedPath = resolved;
+        addedPaths = addRes.added;
+      }
+      if (Array.isArray(args.addPaths) && args.addPaths.length > 0) {
+        const validPaths = [];
+        for (const p of args.addPaths) {
+          const resolved = await resolveDirectory(p);
+          if (resolved) validPaths.push(resolved);
+        }
+        if (validPaths.length > 0) {
+          const addRes = await stateStore.addMonitoredWorkspaces(validPaths);
+          state = addRes.state;
+          addedPaths = [...addedPaths, ...addRes.added];
+        }
+      }
+      if (args.removePath) {
+        state = await stateStore.removeMonitoredWorkspace(args.removePath);
       }
       if (args.togglePinPath) {
         state = await stateStore.togglePinnedWorkspace(args.togglePinPath);
@@ -1098,12 +1431,56 @@ server.registerTool(
         getClientWorkspaceRoots(),
         readConvWorkspaceMap(),
       ]);
-      const workspaces = await buildWorkspaceList(state, clientRoots, convMap);
+      const latestSessionRoot = await resolveLatestSessionRoot(convMap);
+      const hintRoot = addedPath || state.lastWorkspace || latestSessionRoot || PLUGIN_ROOT;
+      const workspaces = await buildWorkspaceList(state, clientRoots, convMap, hintRoot, {
+        includeSiblings: true,
+      });
+      const { monitoredWorkspaces, discoveredWorkspaces } = splitMonitoredAndDiscovered(
+        state,
+        workspaces,
+        clientRoots,
+      );
       return appResult({
         workspaces,
+        monitoredWorkspaces,
+        discoveredWorkspaces,
+        latestSessionRoot,
         addedPath,
+        addedPaths,
         scannedFolders,
         scanRoots: state.scanRoots,
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_workspaces_status',
+  {
+    description: 'Fetch lightweight roadmap progress & Git pulse summaries for monitored workspaces.',
+    inputSchema: z.object({
+      rootPaths: z.array(z.string()).optional(),
+      forceRefresh: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPaths, forceRefresh } = {}) => {
+    try {
+      const state = await stateStore.ensureMonitoredWorkspaces([]);
+      const targets =
+        Array.isArray(rootPaths) && rootPaths.length > 0
+          ? rootPaths
+          : (state.monitoredWorkspaces || []).map((w) => w.path);
+      const summaries = await fetchWorkspaceSummariesBatch(targets, {
+        forceRefresh: Boolean(forceRefresh),
+        concurrency: 4,
+      });
+      return appResult({
+        summaries,
+        checkedAt: Date.now(),
       });
     } catch (err) {
       return appError(err);
@@ -1180,6 +1557,9 @@ server.registerTool(
     description: 'Persist UI preferences across reloads.',
     inputSchema: z.object({
       layoutMode: z.enum(['auto', 'tabs', 'split']).optional(),
+      sidebarOpen: z.boolean().optional(),
+      sidebarWidth: z.number().int().min(210).max(420).optional(),
+      projectSort: z.enum(['default', 'status', 'recent', 'name']).optional(),
       gitDiffMode: z.enum(['unified', 'split']).optional(),
       gitIgnoreWhitespace: z.boolean().optional(),
       gitAutoPush: z.boolean().optional(),

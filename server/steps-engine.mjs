@@ -49,14 +49,64 @@ export function assertInsideRoot(rootPath, relPath) {
   return { absPath, relPath: normRel };
 }
 
+export function getParentHint(dirPath) {
+  try {
+    const parent = path.dirname(path.resolve(dirPath));
+    const base = path.basename(parent);
+    return base && base !== path.parse(parent).root ? base : parent;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeUiPrefs(raw) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  const rawWidth = Number(obj.sidebarWidth);
+  const sidebarWidth =
+    Number.isFinite(rawWidth) && rawWidth >= 210 && rawWidth <= 420 ? Math.round(rawWidth) : 264;
+  const projectSort =
+    obj.projectSort === 'status' || obj.projectSort === 'recent' || obj.projectSort === 'name'
+      ? obj.projectSort
+      : 'default';
+  return {
+    layoutMode:
+      obj.layoutMode === 'tabs' || obj.layoutMode === 'split' ? obj.layoutMode : 'auto',
+    sidebarOpen: typeof obj.sidebarOpen === 'boolean' ? obj.sidebarOpen : true,
+    sidebarWidth,
+    projectSort,
+    gitDiffMode: obj.gitDiffMode === 'split' ? 'split' : 'unified',
+    gitIgnoreWhitespace: Boolean(obj.gitIgnoreWhitespace),
+    gitAutoPush: Boolean(obj.gitAutoPush),
+  };
+}
+
 export class StateStore {
   constructor(dataDir) {
     this.dataDir = path.resolve(dataDir);
     this.filePath = path.join(this.dataDir, 'state.json');
+    this._writeChain = Promise.resolve();
+  }
+
+  _enqueue(fn) {
+    const run = this._writeChain.then(fn, fn);
+    this._writeChain = run.catch(() => {});
+    return run;
   }
 
   _normalize(raw) {
     const obj = raw && typeof raw === 'object' ? raw : {};
+    const monitoredWorkspaces = Array.isArray(obj.monitoredWorkspaces)
+      ? obj.monitoredWorkspaces
+          .filter((r) => r && typeof r.path === 'string' && r.path.trim())
+          .map((r) => {
+            const resolved = path.resolve(r.path);
+            return {
+              path: resolved,
+              name: (typeof r.name === 'string' && r.name.trim()) || path.basename(resolved) || resolved,
+              addedAt: typeof r.addedAt === 'number' ? r.addedAt : 0,
+            };
+          })
+      : null;
     return {
       lastWorkspace: typeof obj.lastWorkspace === 'string' ? obj.lastWorkspace : null,
       pinnedWorkspaces: Array.isArray(obj.pinnedWorkspaces)
@@ -65,20 +115,13 @@ export class StateStore {
       recentWorkspaces: Array.isArray(obj.recentWorkspaces)
         ? obj.recentWorkspaces
             .filter((r) => r && typeof r.path === 'string' && r.path.trim())
-            .slice(0, 20)
+            .slice(0, 30)
         : [],
+      monitoredWorkspaces,
       scanRoots: Array.isArray(obj.scanRoots)
         ? obj.scanRoots.filter((s) => typeof s === 'string' && s.trim()).slice(0, 12)
         : [],
-      uiPrefs: {
-        layoutMode:
-          obj.uiPrefs?.layoutMode === 'tabs' || obj.uiPrefs?.layoutMode === 'split'
-            ? obj.uiPrefs.layoutMode
-            : 'auto',
-        gitDiffMode: obj.uiPrefs?.gitDiffMode === 'split' ? 'split' : 'unified',
-        gitIgnoreWhitespace: Boolean(obj.uiPrefs?.gitIgnoreWhitespace),
-        gitAutoPush: Boolean(obj.uiPrefs?.gitAutoPush),
-      },
+      uiPrefs: normalizeUiPrefs(obj.uiPrefs),
     };
   }
 
@@ -94,7 +137,7 @@ export class StateStore {
   async save(state) {
     const normalized = this._normalize(state);
     await fs.mkdir(this.dataDir, { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     await fs
       .writeFile(tmp, JSON.stringify(normalized, null, 2), 'utf8')
       .then(() => fs.rename(tmp, this.filePath))
@@ -105,44 +148,156 @@ export class StateStore {
     return normalized;
   }
 
+  async ensureMonitoredWorkspaces(seedPaths = []) {
+    return this._enqueue(async () => {
+      const state = await this.load();
+      if (Array.isArray(state.monitoredWorkspaces)) {
+        return state;
+      }
+      const candidates = [
+        ...state.pinnedWorkspaces,
+        ...state.recentWorkspaces.map((r) => r?.path).filter(Boolean),
+        ...seedPaths.filter(Boolean),
+      ];
+      const seen = new Set();
+      const seeded = [];
+      const now = Date.now();
+      for (let i = 0; i < candidates.length; i += 1) {
+        const resolved = await resolveDirectory(candidates[i]);
+        if (!resolved) continue;
+        const key = normalizePathKey(resolved);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        seeded.push({
+          path: resolved,
+          name: path.basename(resolved) || resolved,
+          addedAt: now - i,
+        });
+      }
+      state.monitoredWorkspaces = seeded;
+      return this.save(state);
+    });
+  }
+
+  async addMonitoredWorkspaces(wsPaths = []) {
+    return this._enqueue(async () => {
+      const state = await this.load();
+      if (!Array.isArray(state.monitoredWorkspaces)) {
+        const seedCandidates = [
+          ...state.pinnedWorkspaces,
+          ...state.recentWorkspaces.map((r) => r?.path).filter(Boolean),
+        ];
+        const seedSeen = new Set();
+        const seeded = [];
+        for (const raw of seedCandidates) {
+          const resolved = await resolveDirectory(raw);
+          if (!resolved) continue;
+          const k = normalizePathKey(resolved);
+          if (seedSeen.has(k)) continue;
+          seedSeen.add(k);
+          seeded.push({
+            path: resolved,
+            name: path.basename(resolved) || resolved,
+            addedAt: Date.now(),
+          });
+        }
+        state.monitoredWorkspaces = seeded;
+      }
+
+      const existingKeys = new Set(state.monitoredWorkspaces.map((r) => normalizePathKey(r.path)));
+      const added = [];
+      const now = Date.now();
+      for (const raw of wsPaths) {
+        const resolved = await resolveDirectory(raw);
+        if (!resolved) continue;
+        const key = normalizePathKey(resolved);
+        if (existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        state.monitoredWorkspaces.unshift({
+          path: resolved,
+          name: path.basename(resolved) || resolved,
+          addedAt: now,
+        });
+        added.push(resolved);
+      }
+      const saved = await this.save(state);
+      return { state: saved, added };
+    });
+  }
+
+  async removeMonitoredWorkspace(wsPath) {
+    return this._enqueue(async () => {
+      const state = await this.load();
+      const key = normalizePathKey(wsPath);
+      if (Array.isArray(state.monitoredWorkspaces)) {
+        state.monitoredWorkspaces = state.monitoredWorkspaces.filter(
+          (r) => normalizePathKey(r.path) !== key,
+        );
+      } else {
+        state.monitoredWorkspaces = [];
+      }
+      state.pinnedWorkspaces = state.pinnedWorkspaces.filter((p) => normalizePathKey(p) !== key);
+      return this.save(state);
+    });
+  }
+
   async recordOpenedWorkspace(wsPath) {
-    const state = await this.load();
-    const resolved = path.resolve(wsPath);
-    const key = normalizePathKey(resolved);
-    state.lastWorkspace = resolved;
-    state.recentWorkspaces = [
-      { path: resolved, name: path.basename(resolved) || resolved, lastOpened: Date.now() },
-      ...state.recentWorkspaces.filter((r) => normalizePathKey(r.path) !== key),
-    ].slice(0, 20);
-    return this.save(state);
+    return this._enqueue(async () => {
+      const state = await this.load();
+      const resolved = path.resolve(wsPath);
+      const key = normalizePathKey(resolved);
+      state.lastWorkspace = resolved;
+      state.recentWorkspaces = [
+        { path: resolved, name: path.basename(resolved) || resolved, lastOpened: Date.now() },
+        ...state.recentWorkspaces.filter((r) => normalizePathKey(r.path) !== key),
+      ].slice(0, 30);
+      return this.save(state);
+    });
   }
 
   async togglePinnedWorkspace(wsPath) {
-    const state = await this.load();
-    const resolved = path.resolve(wsPath);
-    const key = normalizePathKey(resolved);
-    const exists = state.pinnedWorkspaces.some((p) => normalizePathKey(p) === key);
-    state.pinnedWorkspaces = exists
-      ? state.pinnedWorkspaces.filter((p) => normalizePathKey(p) !== key)
-      : [resolved, ...state.pinnedWorkspaces].slice(0, 20);
-    return this.save(state);
+    return this._enqueue(async () => {
+      const state = await this.load();
+      const resolved = path.resolve(wsPath);
+      const key = normalizePathKey(resolved);
+      const exists = state.pinnedWorkspaces.some((p) => normalizePathKey(p) === key);
+      if (exists) {
+        state.pinnedWorkspaces = state.pinnedWorkspaces.filter((p) => normalizePathKey(p) !== key);
+      } else {
+        state.pinnedWorkspaces = [resolved, ...state.pinnedWorkspaces].slice(0, 30);
+        if (Array.isArray(state.monitoredWorkspaces)) {
+          if (!state.monitoredWorkspaces.some((r) => normalizePathKey(r.path) === key)) {
+            state.monitoredWorkspaces.unshift({
+              path: resolved,
+              name: path.basename(resolved) || resolved,
+              addedAt: Date.now(),
+            });
+          }
+        }
+      }
+      return this.save(state);
+    });
   }
 
   async addScanRoot(dirPath) {
-    const state = await this.load();
-    const resolved = path.resolve(dirPath);
-    const key = normalizePathKey(resolved);
-    state.scanRoots = [resolved, ...state.scanRoots.filter((p) => normalizePathKey(p) !== key)].slice(
-      0,
-      12,
-    );
-    return this.save(state);
+    return this._enqueue(async () => {
+      const state = await this.load();
+      const resolved = path.resolve(dirPath);
+      const key = normalizePathKey(resolved);
+      state.scanRoots = [resolved, ...state.scanRoots.filter((p) => normalizePathKey(p) !== key)].slice(
+        0,
+        12,
+      );
+      return this.save(state);
+    });
   }
 
   async updateUiPrefs(patch) {
-    const state = await this.load();
-    state.uiPrefs = { ...state.uiPrefs, ...(patch || {}) };
-    return this.save(state);
+    return this._enqueue(async () => {
+      const state = await this.load();
+      state.uiPrefs = normalizeUiPrefs({ ...state.uiPrefs, ...(patch || {}) });
+      return this.save(state);
+    });
   }
 }
 
@@ -1730,4 +1885,169 @@ export async function readLocalAsset(rootPath, baseFileRelPath, assetHref) {
     mimeType: mime,
     dataUrl: `data:${mime};base64,${bytes.toString('base64')}`,
   };
+}
+
+export async function summarizeStepsWorkspace(workspaceRoot) {
+  const resolved = path.resolve(workspaceRoot);
+  const name = path.basename(resolved) || resolved;
+  const parentHint = getParentHint(resolved);
+  const checkedAt = Date.now();
+
+  const valid = await resolveDirectory(resolved);
+  if (!valid) {
+    return {
+      path: resolved,
+      name,
+      parentHint,
+      exists: false,
+      hasSteps: false,
+      health: 'missing',
+      projectTitle: name,
+      stepsRootRel: null,
+      totalSteps: 0,
+      completedSteps: 0,
+      inProgressSteps: 0,
+      plannedSteps: 0,
+      totalSegments: 0,
+      completedSegments: 0,
+      inProgressSegments: 0,
+      openFixes: 0,
+      totalExtensions: 0,
+      currentStepId: null,
+      currentStepTitle: '',
+      nextSegmentId: '',
+      nextSegmentTitle: '',
+      updatedAt: '',
+      isGitRepo: false,
+      gitBranch: '',
+      gitDirtyCount: 0,
+      checkedAt,
+      error: '目录不存在或无法访问',
+    };
+  }
+
+  try {
+    const foundRoot = await discoverStepsRoot(valid);
+    if (!foundRoot) {
+      return {
+        path: valid,
+        name: path.basename(valid) || valid,
+        parentHint: getParentHint(valid),
+        exists: true,
+        hasSteps: false,
+        health: 'nosteps',
+        projectTitle: path.basename(valid) || valid,
+        stepsRootRel: null,
+        totalSteps: 0,
+        completedSteps: 0,
+        inProgressSteps: 0,
+        plannedSteps: 0,
+        totalSegments: 0,
+        completedSegments: 0,
+        inProgressSegments: 0,
+        openFixes: 0,
+        totalExtensions: 0,
+        currentStepId: null,
+        currentStepTitle: '',
+        nextSegmentId: '',
+        nextSegmentTitle: '',
+        updatedAt: '',
+        isGitRepo: false,
+        gitBranch: '',
+        gitDirtyCount: 0,
+        checkedAt,
+        error: null,
+      };
+    }
+
+    const ws = await loadStepsWorkspace(valid);
+    const stats = ws.stats;
+    const roadmap = ws.roadmap;
+    const totalSteps = stats?.totalSteps || 0;
+    const completedSteps = stats?.completedSteps || 0;
+    const inProgressSteps = stats?.inProgressSteps || 0;
+    const plannedSteps = stats?.plannedSteps || 0;
+    const totalSegments = stats?.totalSegments || 0;
+    const completedSegments = stats?.completedSegments || 0;
+    const inProgressSegments = stats?.inProgressSegments || 0;
+    const openFixes = stats?.openFixes || 0;
+    const totalExtensions = stats?.totalExtensions || 0;
+
+    let health = 'planned';
+    if (inProgressSteps > 0 || inProgressSegments > 0) {
+      health = 'in_progress';
+    } else if (totalSteps > 0 && completedSteps >= totalSteps) {
+      health = 'completed';
+    } else if (plannedSteps > 0) {
+      health = 'planned';
+    } else {
+      health = 'completed';
+    }
+
+    const curStepObj =
+      (roadmap?.currentStep != null && ws.steps.find((s) => s.id === roadmap.currentStep)) ||
+      ws.steps.find((s) => s.status === 'in_progress') ||
+      ws.steps.find((s) => s.status === 'planned') ||
+      null;
+
+    return {
+      path: valid,
+      name: path.basename(valid) || valid,
+      parentHint: getParentHint(valid),
+      exists: true,
+      hasSteps: true,
+      health,
+      projectTitle: roadmap?.project || path.basename(valid) || valid,
+      stepsRootRel: ws.stepsRootRel || foundRoot.relPath,
+      totalSteps,
+      completedSteps,
+      inProgressSteps,
+      plannedSteps,
+      totalSegments,
+      completedSegments,
+      inProgressSegments,
+      openFixes,
+      totalExtensions,
+      currentStepId: curStepObj ? curStepObj.id : roadmap?.currentStep ?? null,
+      currentStepTitle: curStepObj ? curStepObj.title : '',
+      nextSegmentId: stats?.nextFocus?.segmentId || roadmap?.nextSegment || '',
+      nextSegmentTitle: stats?.nextFocus?.segmentTitle || '',
+      updatedAt: roadmap?.updatedAt || '',
+      isGitRepo: false,
+      gitBranch: '',
+      gitDirtyCount: 0,
+      checkedAt,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      path: valid,
+      name: path.basename(valid) || valid,
+      parentHint: getParentHint(valid),
+      exists: true,
+      hasSteps: false,
+      health: 'missing',
+      projectTitle: path.basename(valid) || valid,
+      stepsRootRel: null,
+      totalSteps: 0,
+      completedSteps: 0,
+      inProgressSteps: 0,
+      plannedSteps: 0,
+      totalSegments: 0,
+      completedSegments: 0,
+      inProgressSegments: 0,
+      openFixes: 0,
+      totalExtensions: 0,
+      currentStepId: null,
+      currentStepTitle: '',
+      nextSegmentId: '',
+      nextSegmentTitle: '',
+      updatedAt: '',
+      isGitRepo: false,
+      gitBranch: '',
+      gitDirtyCount: 0,
+      checkedAt,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
