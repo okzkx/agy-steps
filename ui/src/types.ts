@@ -227,13 +227,59 @@ export interface StepCloseoutTarget {
   activeSegmentBranches?: string[];
 }
 
+export type WorkspaceHealth = 'in_progress' | 'planned' | 'completed' | 'nosteps' | 'missing';
+export type ProjectSortMode = 'default' | 'status' | 'recent' | 'name';
+
+export interface WorkspaceQuickSummary {
+  path: string;
+  name: string;
+  parentHint?: string;
+  exists: boolean;
+  hasSteps: boolean;
+  health: WorkspaceHealth;
+  projectTitle: string;
+  stepsRootRel: string | null;
+  totalSteps: number;
+  completedSteps: number;
+  inProgressSteps: number;
+  plannedSteps: number;
+  totalSegments: number;
+  completedSegments: number;
+  inProgressSegments: number;
+  openFixes: number;
+  totalExtensions: number;
+  currentStepId: number | null;
+  currentStepTitle: string;
+  nextSegmentId: string;
+  nextSegmentTitle: string;
+  updatedAt: string;
+  isGitRepo: boolean;
+  gitBranch: string;
+  gitDirtyCount: number;
+  checkedAt: number;
+  error: string | null;
+}
+
 export interface WorkspaceEntry {
   path: string;
   name: string;
+  parentHint?: string;
   isWorkspaceRoot: boolean;
   isPinned: boolean;
   lastOpened: number;
   hasSteps?: boolean;
+}
+
+export interface MonitoredWorkspaceEntry {
+  path: string;
+  name: string;
+  parentHint?: string;
+  isPinned: boolean;
+  isWorkspaceRoot: boolean;
+  hasSteps?: boolean;
+  addedAt: number;
+  lastOpened: number;
+  summary?: WorkspaceQuickSummary | null;
 }
 
 export interface WorkspaceResolutionInfo {
@@ -253,6 +299,9 @@ export interface MonitorStateInfo {
 
 export interface UiPrefs {
   layoutMode: 'auto' | 'tabs' | 'split';
+  sidebarOpen?: boolean;
+  sidebarWidth?: number;
+  projectSort?: ProjectSortMode;
   gitDiffMode?: 'unified' | 'split';
   gitIgnoreWhitespace?: boolean;
   gitAutoPush?: boolean;
@@ -528,11 +577,14 @@ export interface StepsWorkspaceData {
 
 export interface InitialPayload {
   activeRoot: string;
+  latestSessionRoot?: string | null;
   resolution: WorkspaceResolutionInfo;
   monitorState: MonitorStateInfo;
   sessionContext?: SessionContextPayload | null;
   gitContext?: GitContextPayload | null;
   workspaces: WorkspaceEntry[];
+  monitoredWorkspaces?: MonitoredWorkspaceEntry[];
+  discoveredWorkspaces?: WorkspaceEntry[];
   uiPrefs: UiPrefs;
   scanRoots: string[];
   suggestedScanDir: string;

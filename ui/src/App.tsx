@@ -14,6 +14,8 @@ import {
   IconBook,
   IconBranch,
   IconBug,
+  IconFolder,
+  IconPanelLeft,
   IconRefresh,
   IconRoadmap,
   IconSearch,
@@ -22,11 +24,11 @@ import {
 } from './components/Icons';
 import { GitWorkbench } from './git/GitWorkbench';
 import type { GitNavigationTarget } from './git/gitTypes';
+import { ProjectSidebar } from './components/ProjectSidebar';
 import { RoadmapView } from './components/RoadmapView';
 import { SearchModal } from './components/SearchModal';
 import { SessionBindModal } from './components/SessionBindModal';
 import { StepDetailView } from './components/StepDetailView';
-import { WorkspaceSwitcher } from './components/WorkspaceSwitcher';
 import {
   buildCloseoutPrompt,
   buildConstructionPrompt,
@@ -39,9 +41,11 @@ import type {
   DocReadResult,
   GitContextPayload,
   InitialPayload,
+  MonitoredWorkspaceEntry,
   MonitorStateInfo,
   PrimaryTab,
   ProjectConversationEntry,
+  ProjectSortMode,
   SegmentCloseoutTarget,
   SegmentLaunchTarget,
   SegmentSessionInfo,
@@ -53,6 +57,8 @@ import type {
   StepsWorkspaceData,
   UiPrefs,
   WorkspaceEntry,
+  WorkspaceHealth,
+  WorkspaceQuickSummary,
   WorkspaceResolutionInfo,
 } from './types';
 
@@ -147,6 +153,82 @@ function toFileUri(absPath: string): string {
   return `file://${encodeURI(norm.startsWith('/') ? norm : `/${norm}`)}`;
 }
 
+function getPathBasename(p: string | null | undefined): string {
+  if (!p) return '';
+  const cleaned = p.replace(/[\\/]+$/, '');
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+function buildLiveWorkspaceSummary(
+  rootPath: string,
+  workspace: StepsWorkspaceData | null,
+  gitContext: GitContextPayload | null,
+  gitDirtyCount: number,
+  prevParentHint?: string,
+): WorkspaceQuickSummary | null {
+  if (!rootPath || !workspace) return null;
+  const name = getPathBasename(rootPath) || rootPath;
+  const hasSteps = Boolean(workspace.found);
+  const stats = workspace.stats;
+  const roadmap = workspace.roadmap;
+  const totalSteps = stats?.totalSteps || 0;
+  const completedSteps = stats?.completedSteps || 0;
+  const inProgressSteps = stats?.inProgressSteps || 0;
+  const plannedSteps = stats?.plannedSteps || 0;
+  const totalSegments = stats?.totalSegments || 0;
+  const completedSegments = stats?.completedSegments || 0;
+  const inProgressSegments = stats?.inProgressSegments || 0;
+  const openFixes = stats?.openFixes || 0;
+  const totalExtensions = stats?.totalExtensions || 0;
+
+  let health: WorkspaceHealth = 'nosteps';
+  if (hasSteps) {
+    if (inProgressSteps > 0 || inProgressSegments > 0) health = 'in_progress';
+    else if (totalSteps > 0 && completedSteps >= totalSteps) health = 'completed';
+    else if (plannedSteps > 0) health = 'planned';
+    else health = 'completed';
+  }
+
+  const curStepObj = hasSteps
+    ? (roadmap?.currentStep != null &&
+        (workspace.steps || []).find((s) => s.id === roadmap.currentStep)) ||
+      (workspace.steps || []).find((s) => s.status === 'in_progress') ||
+      (workspace.steps || []).find((s) => s.status === 'planned') ||
+      null
+    : null;
+
+  return {
+    path: rootPath,
+    name,
+    parentHint: prevParentHint,
+    exists: true,
+    hasSteps,
+    health,
+    projectTitle: roadmap?.project || name,
+    stepsRootRel: workspace.stepsRootRel || null,
+    totalSteps,
+    completedSteps,
+    inProgressSteps,
+    plannedSteps,
+    totalSegments,
+    completedSegments,
+    inProgressSegments,
+    openFixes,
+    totalExtensions,
+    currentStepId: curStepObj ? curStepObj.id : roadmap?.currentStep ?? null,
+    currentStepTitle: curStepObj ? curStepObj.title : '',
+    nextSegmentId: stats?.nextFocus?.segmentId || roadmap?.nextSegment || '',
+    nextSegmentTitle: stats?.nextFocus?.segmentTitle || '',
+    updatedAt: roadmap?.updatedAt || '',
+    isGitRepo: Boolean(gitContext?.isGitRepo),
+    gitBranch: gitContext?.currentBranch || '',
+    gitDirtyCount,
+    checkedAt: Date.now(),
+    error: null,
+  };
+}
+
 interface DocStackItem {
   relPath: string;
   title?: string;
@@ -156,10 +238,22 @@ export default function App() {
   const previewBridge = typeof window !== 'undefined' ? window.__AGY_STEPS_PREVIEW__ : undefined;
 
   const [activeRoot, setActiveRoot] = useState<string>('');
-  const [workspaces, setWorkspaces] = useState<WorkspaceEntry[]>([]);
+  const [resolution, setResolution] = useState<WorkspaceResolutionInfo | null>(null);
+  const [latestSessionRoot, setLatestSessionRoot] = useState<string | null>(null);
+  const [monitoredWorkspaces, setMonitoredWorkspaces] = useState<MonitoredWorkspaceEntry[]>([]);
+  const [discoveredWorkspaces, setDiscoveredWorkspaces] = useState<WorkspaceEntry[]>([]);
+  const [projectSummaries, setProjectSummaries] = useState<Record<string, WorkspaceQuickSummary>>(
+    {},
+  );
+  const [scanRoots, setScanRoots] = useState<string[]>([]);
   const [workspace, setWorkspace] = useState<StepsWorkspaceData | null>(null);
   const [suggestedScanDir, setSuggestedScanDir] = useState<string>('');
   const [uiPrefs, setUiPrefs] = useState<UiPrefs>({ layoutMode: 'auto' });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(264);
+  const [projectSort, setProjectSort] = useState<ProjectSortMode>('default');
+  const [loadingProjectStatuses, setLoadingProjectStatuses] = useState<boolean>(false);
+  const [lastStatusUpdatedAt, setLastStatusUpdatedAt] = useState<number | null>(null);
   const [manualLock, setManualLock] = useState(false);
 
   const [primaryTab, setPrimaryTab] = useState<PrimaryTab>('roadmap');
@@ -196,7 +290,7 @@ export default function App() {
   const [viewportWidth, setViewportWidth] = useState<number>(
     typeof window !== 'undefined' ? window.innerWidth : 480,
   );
-  const [splitLeftWidth, setSplitLeftWidth] = useState<number>(420);
+  const [splitLeftWidth, setSplitLeftWidth] = useState<number>(360);
 
   const hostPathRef = useRef<string>('');
   const monitorSigRef = useRef<string>('');
@@ -205,12 +299,17 @@ export default function App() {
   const gitSigRef = useRef<string>('');
   const manualLockRef = useRef(false);
   const activeRootRef = useRef('');
+  const isGlobalSurfaceRef = useRef(false);
+  const monitoredWorkspacesRef = useRef<MonitoredWorkspaceEntry[]>([]);
+  const refreshingStatusesRef = useRef(false);
+  const lastStatusesFetchAtRef = useRef(0);
   const selectedStepIdRef = useRef<number | null>(null);
   const currentDocPathRef = useRef<string | null>(null);
   const lastAutoSigRef = useRef('');
 
   manualLockRef.current = manualLock;
   activeRootRef.current = activeRoot;
+  monitoredWorkspacesRef.current = monitoredWorkspaces;
   selectedStepIdRef.current = selectedStepId;
   currentDocPathRef.current = docStack.length > 0 ? docStack[docStack.length - 1].relPath : null;
 
@@ -221,51 +320,111 @@ export default function App() {
     }, 2200);
   }, []);
 
-  const applyInitialPayload = useCallback((payload: InitialPayload) => {
-    setActiveRoot(payload.activeRoot || '');
-    setWorkspaces(payload.workspaces || []);
-    setWorkspace(payload.workspace || null);
-    setSuggestedScanDir(payload.suggestedScanDir || '');
-    if (payload.uiPrefs) setUiPrefs(payload.uiPrefs);
-    if (payload.sessionContext !== undefined) {
-      setSessionContext(payload.sessionContext || null);
-      sessionsSigRef.current = payload.sessionContext?.sessionsSignature || '';
-    }
-    if (payload.gitContext !== undefined) {
-      setGitContext(payload.gitContext || null);
-      gitSigRef.current = payload.gitContext?.gitSignature || '';
-      if (typeof payload.gitContext?.workingDirtyCount === 'number') {
-        setGitDirtyCount(payload.gitContext.workingDirtyCount);
+  const mergeMonitoredSummaries = useCallback((list: MonitoredWorkspaceEntry[]) => {
+    setProjectSummaries((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of list) {
+        if (item.summary) {
+          const k = normalizePathKey(item.path);
+          next[k] = item.summary;
+          changed = true;
+        }
       }
-    }
-    if (payload.monitorState?.stepsSignature) {
-      monitorSigRef.current = payload.monitorState.stepsSignature;
-    }
-    lastAutoSigRef.current = buildAutoSig(payload.activeRoot, payload.resolution);
-
-    if (payload.initialTab) setPrimaryTab(payload.initialTab);
-    if (payload.initialCommit || payload.initialGitSubTab) {
-      setGitNavTarget({
-        nonce: Date.now(),
-        subTab: payload.initialCommit ? 'history' : payload.initialGitSubTab || 'history',
-        commitHash: payload.initialCommit || undefined,
-        filePath: payload.initialFilePath || undefined,
-      });
-    }
-    if (payload.initialFilter) setRoadmapFilter(payload.initialFilter);
-    if (payload.initialStepId != null) {
-      setSelectedStepId(payload.initialStepId);
-      setFocusSegmentId(payload.initialSegmentId || null);
-    } else if (payload.sessionContext?.currentBoundSegment && window.innerWidth >= 880) {
-      setSelectedStepId(payload.sessionContext.currentBoundSegment.stepId);
-      setFocusSegmentId(payload.sessionContext.currentBoundSegment.segmentId);
-    } else if (payload.workspace?.roadmap?.currentStep && window.innerWidth >= 880) {
-      setSelectedStepId(payload.workspace.roadmap.currentStep);
-    }
-    if (payload.initialDocPath) {
-      setDocStack([{ relPath: payload.initialDocPath }]);
-    }
+      return changed ? next : prev;
+    });
   }, []);
+
+  const applyInitialPayload = useCallback(
+    (payload: InitialPayload) => {
+      setActiveRoot(payload.activeRoot || '');
+      if (payload.resolution) setResolution(payload.resolution);
+      if (payload.latestSessionRoot !== undefined) {
+        setLatestSessionRoot(payload.latestSessionRoot || null);
+      }
+      if (Array.isArray(payload.monitoredWorkspaces)) {
+        setMonitoredWorkspaces(payload.monitoredWorkspaces);
+        mergeMonitoredSummaries(payload.monitoredWorkspaces);
+      } else if (Array.isArray(payload.workspaces)) {
+        setMonitoredWorkspaces(
+          payload.workspaces.map((w) => ({
+            path: w.path,
+            name: w.name,
+            parentHint: w.parentHint,
+            isPinned: w.isPinned,
+            isWorkspaceRoot: w.isWorkspaceRoot,
+            hasSteps: w.hasSteps,
+            addedAt: w.lastOpened || 0,
+            lastOpened: w.lastOpened || 0,
+            summary: null,
+          })),
+        );
+      }
+      if (Array.isArray(payload.discoveredWorkspaces)) {
+        setDiscoveredWorkspaces(payload.discoveredWorkspaces);
+      }
+      if (Array.isArray(payload.scanRoots)) {
+        setScanRoots(payload.scanRoots);
+      }
+      setWorkspace(payload.workspace || null);
+      setSuggestedScanDir(payload.suggestedScanDir || '');
+      if (payload.uiPrefs) {
+        setUiPrefs(payload.uiPrefs);
+        if (typeof payload.uiPrefs.sidebarOpen === 'boolean') {
+          setSidebarOpen(payload.uiPrefs.sidebarOpen);
+        }
+        if (
+          typeof payload.uiPrefs.sidebarWidth === 'number' &&
+          payload.uiPrefs.sidebarWidth >= 210 &&
+          payload.uiPrefs.sidebarWidth <= 420
+        ) {
+          setSidebarWidth(payload.uiPrefs.sidebarWidth);
+        }
+        if (payload.uiPrefs.projectSort) {
+          setProjectSort(payload.uiPrefs.projectSort);
+        }
+      }
+      if (payload.sessionContext !== undefined) {
+        setSessionContext(payload.sessionContext || null);
+        sessionsSigRef.current = payload.sessionContext?.sessionsSignature || '';
+      }
+      if (payload.gitContext !== undefined) {
+        setGitContext(payload.gitContext || null);
+        gitSigRef.current = payload.gitContext?.gitSignature || '';
+        if (typeof payload.gitContext?.workingDirtyCount === 'number') {
+          setGitDirtyCount(payload.gitContext.workingDirtyCount);
+        }
+      }
+      if (payload.monitorState?.stepsSignature) {
+        monitorSigRef.current = payload.monitorState.stepsSignature;
+      }
+      lastAutoSigRef.current = buildAutoSig(payload.activeRoot, payload.resolution);
+
+      if (payload.initialTab) setPrimaryTab(payload.initialTab);
+      if (payload.initialCommit || payload.initialGitSubTab) {
+        setGitNavTarget({
+          nonce: Date.now(),
+          subTab: payload.initialCommit ? 'history' : payload.initialGitSubTab || 'history',
+          commitHash: payload.initialCommit || undefined,
+          filePath: payload.initialFilePath || undefined,
+        });
+      }
+      if (payload.initialFilter) setRoadmapFilter(payload.initialFilter);
+      if (payload.initialStepId != null) {
+        setSelectedStepId(payload.initialStepId);
+        setFocusSegmentId(payload.initialSegmentId || null);
+      } else if (payload.sessionContext?.currentBoundSegment && window.innerWidth >= 880) {
+        setSelectedStepId(payload.sessionContext.currentBoundSegment.stepId);
+        setFocusSegmentId(payload.sessionContext.currentBoundSegment.segmentId);
+      } else if (payload.workspace?.roadmap?.currentStep && window.innerWidth >= 880) {
+        setSelectedStepId(payload.workspace.roadmap.currentStep);
+      }
+      if (payload.initialDocPath) {
+        setDocStack([{ relPath: payload.initialDocPath }]);
+      }
+    },
+    [mergeMonitoredSummaries],
+  );
 
   const { app, isConnected } = useApp({
     appInfo: { name: 'Agy Steps', version: '0.1.0' },
@@ -434,13 +593,28 @@ export default function App() {
             setGitDirtyCount(res.gitContext.workingDirtyCount);
           }
         }
-        if (res.workspaces) setWorkspaces(res.workspaces);
+        if (res.resolution) setResolution(res.resolution);
+        if (res.latestSessionRoot !== undefined) {
+          setLatestSessionRoot(res.latestSessionRoot || null);
+        }
+        if (Array.isArray(res.monitoredWorkspaces)) {
+          setMonitoredWorkspaces(res.monitoredWorkspaces);
+          mergeMonitoredSummaries(res.monitoredWorkspaces);
+        }
+        if (Array.isArray(res.discoveredWorkspaces)) {
+          setDiscoveredWorkspaces(res.discoveredWorkspaces);
+        }
+        if (Array.isArray(res.scanRoots)) {
+          setScanRoots(res.scanRoots);
+        }
         if (res.suggestedScanDir) setSuggestedScanDir(res.suggestedScanDir);
         if (res.monitorState?.stepsSignature) {
           monitorSigRef.current = res.monitorState.stepsSignature;
         }
-        if (manual) {
+        if (manual && isGlobalSurfaceRef.current) {
           setManualLock(true);
+        } else if (!isGlobalSurfaceRef.current) {
+          setManualLock(false);
         }
         if (rootChanged) {
           setDocStack([]);
@@ -465,7 +639,7 @@ export default function App() {
         if (!silent) setRefreshing(false);
       }
     },
-    [callServerTool, fetchStepDetail, fetchDoc, showToast],
+    [callServerTool, fetchStepDetail, fetchDoc, mergeMonitoredSummaries, showToast],
   );
 
   // Silent live-change monitor & conversation workspace auto-follow
@@ -488,6 +662,7 @@ export default function App() {
         try {
           const probe = await callServerTool<{
             activeRoot: string;
+            latestSessionRoot?: string | null;
             resolution: WorkspaceResolutionInfo;
             monitorState: MonitorStateInfo | null;
             sessionContext?: SessionContextPayload | null;
@@ -497,6 +672,11 @@ export default function App() {
             watchRootPath: activeRootRef.current,
             watchDocPath: currentDocPathRef.current || undefined,
           });
+
+          if (probe.resolution) setResolution(probe.resolution);
+          if (probe.latestSessionRoot !== undefined) {
+            setLatestSessionRoot(probe.latestSessionRoot || null);
+          }
 
           if (
             probe.sessionContext &&
@@ -521,7 +701,16 @@ export default function App() {
           const autoSig = buildAutoSig(probe.activeRoot, probe.resolution);
           const sameAsActive =
             normalizePathKey(probe.activeRoot) === normalizePathKey(activeRootRef.current);
-          if (probe.activeRoot && !probe.resolution?.isFallback && autoSig !== lastAutoSigRef.current) {
+          const inGlobalMode = isGlobalSurfaceRef.current;
+          const shouldFollowAuto =
+            Boolean(probe.activeRoot) &&
+            !probe.resolution?.isFallback &&
+            (!inGlobalMode || !manualLockRef.current);
+
+          if (
+            shouldFollowAuto &&
+            (autoSig !== lastAutoSigRef.current || (!inGlobalMode && !sameAsActive))
+          ) {
             lastAutoSigRef.current = autoSig;
             if (!sameAsActive) {
               setManualLock(false);
@@ -571,25 +760,300 @@ export default function App() {
     };
   }, [isConnected, previewBridge, callServerTool, reloadWorkspace, fetchStepDetail, fetchDoc]);
 
-  const isSplitMode = useMemo(() => {
-    if (uiPrefs.layoutMode === 'split') return true;
-    if (uiPrefs.layoutMode === 'tabs') return false;
-    return viewportWidth >= 880;
-  }, [uiPrefs.layoutMode, viewportWidth]);
+  const hostCaps = isConnected && app ? app.getHostCapabilities() : undefined;
+  const hasConvCapabilities = Boolean(hostCaps?.message || hostCaps?.updateModelContext);
+  const isAuxPaneSurface = previewBridge
+    ? Boolean(resolution?.hasConvId)
+    : Boolean(hasConvCapabilities || resolution?.hasConvId);
+  const isGlobalSurface = !isAuxPaneSurface;
+  isGlobalSurfaceRef.current = isGlobalSurface;
 
-  const toggleLayoutMode = useCallback(() => {
-    const next: UiPrefs['layoutMode'] = isSplitMode ? 'tabs' : 'split';
-    setUiPrefs({ layoutMode: next });
-    callServerTool('steps_save_prefs', { layoutMode: next }).catch(() => {});
-  }, [isSplitMode, callServerTool]);
-
-  const hostCaps = app?.getHostCapabilities?.();
-  const canMessage = Boolean(hostCaps?.message) || Boolean(previewBridge);
-  const canAttach = Boolean(hostCaps?.updateModelContext) || Boolean(previewBridge);
+  const canMessage = Boolean(hostCaps?.message) || Boolean(previewBridge && isAuxPaneSurface);
+  const canAttach =
+    Boolean(hostCaps?.updateModelContext) || Boolean(previewBridge && isAuxPaneSurface);
   const canLaunchSession = Boolean(
     canMessage ||
       (sessionContext?.lsApiAvailable && sessionContext?.targetProjectId) ||
       previewBridge,
+  );
+
+  const showProjectSidebar =
+    isGlobalSurface && sidebarOpen && Boolean(workspace || activeRoot || isConnected);
+  const contentWidth = Math.max(320, viewportWidth - (showProjectSidebar ? sidebarWidth : 0));
+
+  const isSplitMode = useMemo(() => {
+    if (uiPrefs.layoutMode === 'split') return true;
+    if (uiPrefs.layoutMode === 'tabs') return false;
+    return contentWidth >= 820;
+  }, [uiPrefs.layoutMode, contentWidth]);
+
+  const toggleLayoutMode = useCallback(() => {
+    const next: UiPrefs['layoutMode'] = isSplitMode ? 'tabs' : 'split';
+    setUiPrefs((prev) => ({ ...prev, layoutMode: next }));
+    callServerTool('steps_save_prefs', { layoutMode: next }).catch(() => {});
+  }, [isSplitMode, callServerTool]);
+
+  const handleToggleProjectSidebar = useCallback(() => {
+    setSidebarOpen((prev) => {
+      const next = !prev;
+      setUiPrefs((u) => ({ ...u, sidebarOpen: next }));
+      callServerTool('steps_save_prefs', { sidebarOpen: next }).catch(() => {});
+      return next;
+    });
+  }, [callServerTool]);
+
+  const handleResizeProjectSidebarEnd = useCallback(
+    (nextWidth: number) => {
+      const clamped = Math.max(210, Math.min(420, Math.round(nextWidth)));
+      setSidebarWidth(clamped);
+      setUiPrefs((u) => ({ ...u, sidebarWidth: clamped }));
+      callServerTool('steps_save_prefs', { sidebarWidth: clamped }).catch(() => {});
+    },
+    [callServerTool],
+  );
+
+  const handleChangeProjectSort = useCallback(
+    (nextSort: ProjectSortMode) => {
+      setProjectSort(nextSort);
+      setUiPrefs((u) => ({ ...u, projectSort: nextSort }));
+      callServerTool('steps_save_prefs', { projectSort: nextSort }).catch(() => {});
+    },
+    [callServerTool],
+  );
+
+  const refreshMonitoredStatuses = useCallback(
+    async (opts?: { rootPaths?: string[]; forceRefresh?: boolean }) => {
+      if (!isGlobalSurfaceRef.current) return;
+      if (refreshingStatusesRef.current && !opts?.rootPaths) return;
+      const targets =
+        opts?.rootPaths && opts.rootPaths.length > 0
+          ? opts.rootPaths
+          : monitoredWorkspacesRef.current.map((w) => w.path);
+      if (targets.length === 0) return;
+
+      if (!opts?.rootPaths) {
+        refreshingStatusesRef.current = true;
+        setLoadingProjectStatuses(true);
+      }
+      try {
+        const res = await callServerTool<{
+          summaries: WorkspaceQuickSummary[];
+          checkedAt: number;
+        }>('steps_workspaces_status', {
+          rootPaths: targets,
+          forceRefresh: Boolean(opts?.forceRefresh),
+        });
+        if (Array.isArray(res.summaries)) {
+          setProjectSummaries((prev) => {
+            const next = { ...prev };
+            for (const s of res.summaries) {
+              if (!s?.path) continue;
+              next[normalizePathKey(s.path)] = s;
+            }
+            return next;
+          });
+          setLastStatusUpdatedAt(res.checkedAt || Date.now());
+          lastStatusesFetchAtRef.current = Date.now();
+        }
+      } catch {
+        // Non-fatal
+      } finally {
+        if (!opts?.rootPaths) {
+          refreshingStatusesRef.current = false;
+          setLoadingProjectStatuses(false);
+        }
+      }
+    },
+    [callServerTool],
+  );
+
+  // Sync live summary for the currently active workspace into projectSummaries
+  useEffect(() => {
+    if (!isGlobalSurface || !activeRoot || !workspace) return;
+    const key = normalizePathKey(activeRoot);
+    setProjectSummaries((prev) => {
+      const live = buildLiveWorkspaceSummary(
+        activeRoot,
+        workspace,
+        gitContext,
+        gitDirtyCount,
+        prev[key]?.parentHint,
+      );
+      if (!live) return prev;
+      return { ...prev, [key]: live };
+    });
+  }, [isGlobalSurface, activeRoot, workspace, gitContext, gitDirtyCount]);
+
+  // Fetch monitored project summaries in global mode once monitored list is known
+  const monitoredKeysSignature = useMemo(
+    () =>
+      monitoredWorkspaces
+        .map((w) => normalizePathKey(w.path))
+        .sort()
+        .join('|'),
+    [monitoredWorkspaces],
+  );
+
+  useEffect(() => {
+    if (!isGlobalSurface || !monitoredKeysSignature) return;
+    if (!isConnected && !previewBridge) return;
+    void refreshMonitoredStatuses({ forceRefresh: false });
+  }, [isGlobalSurface, monitoredKeysSignature, isConnected, previewBridge, refreshMonitoredStatuses]);
+
+  // Periodic light refresh of monitored project summaries in global mode (every 30s)
+  useEffect(() => {
+    if (!isGlobalSurface || !isConnected || previewBridge) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastStatusesFetchAtRef.current < 25_000) return;
+      if (monitoredWorkspacesRef.current.length === 0) return;
+      void refreshMonitoredStatuses({ forceRefresh: false });
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [isGlobalSurface, isConnected, previewBridge, refreshMonitoredStatuses]);
+
+  // Global keyboard shortcut: 'B' toggles left monitored projects sidebar in global mode
+  useEffect(() => {
+    if (!isGlobalSurface) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== 'b') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      handleToggleProjectSidebar();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isGlobalSurface, handleToggleProjectSidebar]);
+
+  const handleSelectProjectFromSidebar = useCallback(
+    async (rootPath: string, opts?: { openTab?: PrimaryTab }) => {
+      if (opts?.openTab) {
+        setPrimaryTab(opts.openTab);
+      }
+      if (normalizePathKey(rootPath) === normalizePathKey(activeRootRef.current)) {
+        return;
+      }
+      await reloadWorkspace(rootPath, { manual: true });
+    },
+    [reloadWorkspace],
+  );
+
+  const handleAddMonitoredWorkspace = useCallback(
+    async (dirPath: string, opts?: { openAfterAdd?: boolean }) => {
+      const res = await callServerTool<{
+        addedPath: string | null;
+        monitoredWorkspaces: MonitoredWorkspaceEntry[];
+        discoveredWorkspaces: WorkspaceEntry[];
+        latestSessionRoot?: string | null;
+        scanRoots?: string[];
+      }>('steps_list_workspaces', { addPath: dirPath });
+      if (Array.isArray(res.monitoredWorkspaces)) {
+        setMonitoredWorkspaces(res.monitoredWorkspaces);
+        mergeMonitoredSummaries(res.monitoredWorkspaces);
+      }
+      if (Array.isArray(res.discoveredWorkspaces)) {
+        setDiscoveredWorkspaces(res.discoveredWorkspaces);
+      }
+      if (res.latestSessionRoot !== undefined) {
+        setLatestSessionRoot(res.latestSessionRoot || null);
+      }
+      if (Array.isArray(res.scanRoots)) setScanRoots(res.scanRoots);
+      if (res.addedPath) {
+        if (opts?.openAfterAdd) {
+          await reloadWorkspace(res.addedPath, { manual: true });
+        } else {
+          void refreshMonitoredStatuses({ rootPaths: [res.addedPath], forceRefresh: true });
+        }
+        showToast(`已加入监控：${getPathBasename(res.addedPath)}`);
+      }
+    },
+    [callServerTool, mergeMonitoredSummaries, refreshMonitoredStatuses, reloadWorkspace, showToast],
+  );
+
+  const handleAddMonitoredBatch = useCallback(
+    async (dirPaths: string[]) => {
+      if (dirPaths.length === 0) return;
+      const res = await callServerTool<{
+        addedPaths: string[];
+        monitoredWorkspaces: MonitoredWorkspaceEntry[];
+        discoveredWorkspaces: WorkspaceEntry[];
+        latestSessionRoot?: string | null;
+        scanRoots?: string[];
+      }>('steps_list_workspaces', { addPaths: dirPaths });
+      if (Array.isArray(res.monitoredWorkspaces)) {
+        setMonitoredWorkspaces(res.monitoredWorkspaces);
+        mergeMonitoredSummaries(res.monitoredWorkspaces);
+      }
+      if (Array.isArray(res.discoveredWorkspaces)) {
+        setDiscoveredWorkspaces(res.discoveredWorkspaces);
+      }
+      if (Array.isArray(res.scanRoots)) setScanRoots(res.scanRoots);
+      const count = Array.isArray(res.addedPaths) ? res.addedPaths.length : dirPaths.length;
+      if (count > 0) {
+        showToast(`已批量加入 ${count} 个监控项目`);
+        void refreshMonitoredStatuses({
+          rootPaths: res.addedPaths && res.addedPaths.length > 0 ? res.addedPaths : dirPaths,
+          forceRefresh: true,
+        });
+      }
+    },
+    [callServerTool, mergeMonitoredSummaries, refreshMonitoredStatuses, showToast],
+  );
+
+  const handleRemoveMonitoredWorkspace = useCallback(
+    async (rootPath: string, name: string) => {
+      const res = await callServerTool<{
+        monitoredWorkspaces: MonitoredWorkspaceEntry[];
+        discoveredWorkspaces: WorkspaceEntry[];
+      }>('steps_list_workspaces', { removePath: rootPath });
+      if (Array.isArray(res.monitoredWorkspaces)) {
+        setMonitoredWorkspaces(res.monitoredWorkspaces);
+      }
+      if (Array.isArray(res.discoveredWorkspaces)) {
+        setDiscoveredWorkspaces(res.discoveredWorkspaces);
+      }
+      showToast(`已移出监控：${name}`);
+    },
+    [callServerTool, showToast],
+  );
+
+  const handleTogglePinWorkspace = useCallback(
+    async (rootPath: string) => {
+      const res = await callServerTool<{
+        monitoredWorkspaces: MonitoredWorkspaceEntry[];
+        discoveredWorkspaces: WorkspaceEntry[];
+      }>('steps_list_workspaces', { togglePinPath: rootPath });
+      if (Array.isArray(res.monitoredWorkspaces)) {
+        setMonitoredWorkspaces(res.monitoredWorkspaces);
+        mergeMonitoredSummaries(res.monitoredWorkspaces);
+      }
+      if (Array.isArray(res.discoveredWorkspaces)) {
+        setDiscoveredWorkspaces(res.discoveredWorkspaces);
+      }
+    },
+    [callServerTool, mergeMonitoredSummaries],
+  );
+
+  const handleScanDir = useCallback(
+    async (dirPath: string) => {
+      const res = await callServerTool<{
+        scannedFolders: Array<{ path: string; name: string; hasSteps: boolean }>;
+        scanRoots?: string[];
+      }>('steps_list_workspaces', { scanDir: dirPath });
+      if (Array.isArray(res.scanRoots)) setScanRoots(res.scanRoots);
+      return res.scannedFolders || [];
+    },
+    [callServerTool],
   );
 
   const handleOpenDoc = useCallback((relPath: string, title?: string) => {
@@ -1419,7 +1883,11 @@ export default function App() {
             默认检测路径：<code>.agents/docs/开发步骤</code>（亦支持 <code>.agents/steps</code>、
             <code>docs/steps</code> 或 <code>.agents/steps.json</code>）。
           </p>
-          <p className="muted-tiny">可在上方路径切换器中切换到包含开发步骤的工程（例如 bevy）。</p>
+          <p className="muted-tiny">
+            {isGlobalSurface
+              ? '可在左侧「监控项目」栏切换到包含开发步骤的工程，或点击 + 添加本地工程。'
+              : '当前会话工程尚未建档开发步骤目录；可在对话中使用 /doc-plan-register 初始化路线图。'}
+          </p>
         </div>
       );
     }
@@ -1496,90 +1964,137 @@ export default function App() {
   // Narrow mode overlay priority: DocReader > StepDetailView (on roadmap tab) > PrimaryPane
   const showNarrowDoc = !isSplitMode && docStack.length > 0;
   const showNarrowStep = !isSplitMode && !showNarrowDoc && primaryTab === 'roadmap' && selectedStepId != null;
+  const activeProjectName =
+    workspace?.roadmap?.project || getPathBasename(activeRoot) || '当前工程';
+  const effectiveSplitLeftWidth = Math.max(
+    280,
+    Math.min(splitLeftWidth, Math.max(280, Math.floor(contentWidth * 0.48))),
+  );
 
   return (
-    <div className="shell-root">
-      {/* Row 1: Primary Tab Strip */}
+    <div className={`shell-root ${isGlobalSurface ? 'is-global-surface' : 'is-aux-surface'}`}>
+      {/* Row 1: Top Navigation & Primary Tab Strip */}
       <header className="tab-strip">
-        <div className="tab-strip-scroll" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={primaryTab === 'roadmap'}
-            className={`tab-pill ${primaryTab === 'roadmap' ? 'is-active' : ''}`}
-            onClick={() => {
-              setPrimaryTab('roadmap');
-              if (!isSplitMode) {
-                setDocStack([]);
-                setSelectedStepId(null);
-              }
-            }}
-          >
-            <IconRoadmap size={13} />
-            <span>路线图</span>
-          </button>
+        <div className="tab-strip-left">
+          {isGlobalSurface && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn ${sidebarOpen ? 'is-active' : ''}`}
+                onClick={handleToggleProjectSidebar}
+                aria-pressed={sidebarOpen}
+                title={
+                  sidebarOpen
+                    ? '收起左侧项目监控栏 (快捷键 B)'
+                    : '展开左侧项目监控栏 (快捷键 B)'
+                }
+              >
+                <IconPanelLeft size={14} />
+              </button>
+              <button
+                type="button"
+                className="global-project-chip"
+                onClick={() => {
+                  if (!sidebarOpen) handleToggleProjectSidebar();
+                }}
+                title={
+                  activeRoot
+                    ? `${activeRoot}${workspace?.stepsRootRel ? `\n${workspace.stepsRootRel}` : ''}`
+                    : '选择监控项目'
+                }
+              >
+                <IconFolder size={13} className="global-project-chip-icon" />
+                <span className="global-project-chip-name">{getPathBasename(activeRoot) || '开发步骤'}</span>
+              </button>
+              <span className="tab-strip-divider" aria-hidden="true" />
+            </>
+          )}
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={primaryTab === 'fixes'}
-            className={`tab-pill ${primaryTab === 'fixes' ? 'is-active' : ''}`}
-            onClick={() => {
-              setPrimaryTab('fixes');
-              if (!isSplitMode) setDocStack([]);
-            }}
-          >
-            <IconBug size={13} />
-            <span>待修复</span>
-            {openFixesCount > 0 && <span className="tab-badge badge-danger mono">{openFixesCount}</span>}
-          </button>
+          <div className="tab-strip-scroll" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryTab === 'roadmap'}
+              className={`tab-pill ${primaryTab === 'roadmap' ? 'is-active' : ''}`}
+              onClick={() => {
+                setPrimaryTab('roadmap');
+                if (!isSplitMode) {
+                  setDocStack([]);
+                  setSelectedStepId(null);
+                }
+              }}
+            >
+              <IconRoadmap size={13} />
+              <span>路线图</span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={primaryTab === 'extensions'}
-            className={`tab-pill ${primaryTab === 'extensions' ? 'is-active' : ''}`}
-            onClick={() => {
-              setPrimaryTab('extensions');
-              if (!isSplitMode) setDocStack([]);
-            }}
-          >
-            <IconSpark size={13} />
-            <span>拓展</span>
-            {extensionsCount > 0 && <span className="tab-badge mono">{extensionsCount}</span>}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryTab === 'fixes'}
+              className={`tab-pill ${primaryTab === 'fixes' ? 'is-active' : ''}`}
+              onClick={() => {
+                setPrimaryTab('fixes');
+                if (!isSplitMode) setDocStack([]);
+              }}
+            >
+              <IconBug size={13} />
+              <span>待修复</span>
+              {openFixesCount > 0 && <span className="tab-badge badge-danger mono">{openFixesCount}</span>}
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={primaryTab === 'docs'}
-            className={`tab-pill ${primaryTab === 'docs' ? 'is-active' : ''}`}
-            onClick={() => {
-              setPrimaryTab('docs');
-              if (!isSplitMode) setDocStack([]);
-            }}
-          >
-            <IconBook size={13} />
-            <span>设计调研</span>
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryTab === 'extensions'}
+              className={`tab-pill ${primaryTab === 'extensions' ? 'is-active' : ''}`}
+              onClick={() => {
+                setPrimaryTab('extensions');
+                if (!isSplitMode) setDocStack([]);
+              }}
+            >
+              <IconSpark size={13} />
+              <span>拓展</span>
+              {extensionsCount > 0 && <span className="tab-badge mono">{extensionsCount}</span>}
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={primaryTab === 'git'}
-            className={`tab-pill ${primaryTab === 'git' ? 'is-active' : ''}`}
-            onClick={() => {
-              setPrimaryTab('git');
-              if (!isSplitMode) setDocStack([]);
-            }}
-          >
-            <IconBranch size={13} />
-            <span>Git</span>
-            {gitDirtyCount > 0 && <span className="tab-badge mono">{gitDirtyCount}</span>}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryTab === 'docs'}
+              className={`tab-pill ${primaryTab === 'docs' ? 'is-active' : ''}`}
+              onClick={() => {
+                setPrimaryTab('docs');
+                if (!isSplitMode) setDocStack([]);
+              }}
+            >
+              <IconBook size={13} />
+              <span>设计调研</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={primaryTab === 'git'}
+              className={`tab-pill ${primaryTab === 'git' ? 'is-active' : ''}`}
+              onClick={() => {
+                setPrimaryTab('git');
+                if (!isSplitMode) setDocStack([]);
+              }}
+            >
+              <IconBranch size={13} />
+              <span>Git</span>
+              {gitDirtyCount > 0 && <span className="tab-badge mono">{gitDirtyCount}</span>}
+            </button>
+          </div>
         </div>
 
         <div className="tab-strip-right">
+          {isGlobalSurface && workspace?.stepsRootRel && viewportWidth >= 1080 && (
+            <span className="tab-strip-root-hint mono" title={workspace.stepsRootAbs || ''}>
+              {workspace.stepsRootRel}
+            </span>
+          )}
           <button
             type="button"
             className="icon-btn"
@@ -1599,113 +2114,134 @@ export default function App() {
           <button
             type="button"
             className={`icon-btn ${refreshing ? 'is-spinning' : ''}`}
-            title="刷新开发步骤"
-            onClick={() => reloadWorkspace(activeRoot || undefined, { manual: manualLock })}
+            title={isGlobalSurface ? '刷新当前项目与所有监控项目进度' : '刷新当前会话工程开发步骤'}
+            onClick={() => {
+              if (isGlobalSurface) {
+                void reloadWorkspace(activeRoot || undefined, { manual: manualLock });
+                if (monitoredWorkspacesRef.current.length > 0) {
+                  void refreshMonitoredStatuses({ forceRefresh: true });
+                }
+              } else {
+                void reloadWorkspace(undefined, { manual: false });
+              }
+            }}
           >
             <IconRefresh size={14} />
           </button>
         </div>
       </header>
 
-      {/* Row 2: Workspace Bar */}
-      <div className="workspace-bar">
-        <WorkspaceSwitcher
-          activeRoot={activeRoot}
-          workspaces={workspaces}
-          manualLock={manualLock}
-          suggestedScanDir={suggestedScanDir}
-          onSelectWorkspace={(p, manual) => reloadWorkspace(p, { manual })}
-          onResetAutoFollow={() => {
-            setManualLock(false);
-            reloadWorkspace(undefined, { manual: false });
-          }}
-          onTogglePin={async (p) => {
-            const res = await callServerTool<{ workspaces: WorkspaceEntry[] }>('steps_list_workspaces', {
-              togglePinPath: p,
-            });
-            setWorkspaces(res.workspaces || []);
-          }}
-          onAddCustomPath={async (dirPath) => {
-            const res = await callServerTool<{ addedPath: string; workspaces: WorkspaceEntry[] }>(
-              'steps_list_workspaces',
-              { addPath: dirPath },
-            );
-            setWorkspaces(res.workspaces || []);
-            if (res.addedPath) await reloadWorkspace(res.addedPath, { manual: true });
-          }}
-          onScanDir={async (dirPath) => {
-            const res = await callServerTool<{
-              scannedFolders: Array<{ path: string; name: string; hasSteps: boolean }>;
-            }>('steps_list_workspaces', { scanDir: dirPath });
-            return res.scannedFolders || [];
-          }}
-        />
-        {workspace?.stepsRootRel && (
-          <span className="steps-root-pill mono" title={workspace.stepsRootAbs || ''}>
-            {workspace.stepsRootRel}
-          </span>
-        )}
-      </div>
-
-      {/* Row 2.5: Current Conversation Bound Segment Banner */}
-      {sessionContext?.currentBoundSegment && workspace?.found && (
-        <div className="current-session-strip">
-          <span className="current-session-dot" />
-          <span className="current-session-label">
-            当前会话对应分段{' '}
-            <b className="mono">{sessionContext.currentBoundSegment.segmentId}</b>{' '}
-            {sessionContext.currentBoundSegment.segmentTitle}
-          </span>
-          <button
-            type="button"
-            className="current-session-jump"
-            onClick={() =>
-              handleSelectStep(
-                sessionContext.currentBoundSegment!.stepId,
-                sessionContext.currentBoundSegment!.segmentId,
-                'overview',
-              )
-            }
-          >
-            定位本段
-          </button>
+      {/* Row 2: Right Aux Pane Anchored Workspace Bar (no project list / switcher) */}
+      {!isGlobalSurface && (
+        <div className="workspace-bar">
+          <div className="anchored-ws" title={activeRoot || ''}>
+            <IconFolder size={13} className="anchored-ws-icon" />
+            <span className="anchored-ws-name">{getPathBasename(activeRoot) || '当前会话工程'}</span>
+            <span className="anchored-ws-tag">当前会话</span>
+            {activeRoot && viewportWidth >= 560 && (
+              <span className="anchored-ws-path mono">{activeRoot}</span>
+            )}
+          </div>
+          {workspace?.stepsRootRel && (
+            <span className="steps-root-pill mono" title={workspace.stepsRootAbs || ''}>
+              {workspace.stepsRootRel}
+            </span>
+          )}
         </div>
       )}
 
-      {/* Main Content Area */}
-      <main className="pane-body">
-        {primaryTab === 'git' ? (
-          <GitWorkbench
+      {/* Main Horizontal Workbench Body */}
+      <div className={`workbench-body ${showProjectSidebar ? 'has-project-sidebar' : ''}`}>
+        {showProjectSidebar && (
+          <ProjectSidebar
+            width={sidebarWidth}
             activeRoot={activeRoot}
-            workspace={workspace}
-            gitContext={gitContext}
-            currentStepDetail={stepDetail}
-            uiPrefs={uiPrefs}
-            viewportWidth={viewportWidth}
-            canAttachContext={canAttach}
-            canSendMessage={canMessage}
-            canOpenFile={canAttach || canMessage}
-            navigationTarget={gitNavTarget}
-            callServerTool={callServerTool}
-            onJumpToTask={handleJumpFromGitToTask}
-            onGitMutated={() => {
-              void reloadWorkspace(activeRootRef.current || undefined, {
-                manual: manualLockRef.current,
-                silent: true,
-              });
-            }}
-            onDirtyCountChange={setGitDirtyCount}
-            onOpenNativeFileUri={handleOpenNativeFileUri}
-            onAttachContext={handleAttachContext}
-            onSendMessage={handleSendMessage}
-            onSaveGitPrefs={handleSaveGitPrefs}
-            onToast={showToast}
+            activeProjectName={activeProjectName}
+            monitoredWorkspaces={monitoredWorkspaces}
+            discoveredWorkspaces={discoveredWorkspaces}
+            projectSummaries={projectSummaries}
+            latestSessionRoot={latestSessionRoot}
+            scanRoots={scanRoots}
+            suggestedScanDir={suggestedScanDir}
+            sortMode={projectSort}
+            loadingStatuses={loadingProjectStatuses}
+            lastStatusUpdatedAt={lastStatusUpdatedAt}
+            onResizeWidth={setSidebarWidth}
+            onResizeEnd={handleResizeProjectSidebarEnd}
+            onSelectWorkspace={handleSelectProjectFromSidebar}
+            onAddWorkspace={handleAddMonitoredWorkspace}
+            onAddWorkspacesBatch={handleAddMonitoredBatch}
+            onRemoveWorkspace={handleRemoveMonitoredWorkspace}
+            onTogglePin={handleTogglePinWorkspace}
+            onScanDir={handleScanDir}
+            onRefreshAllStatuses={() => refreshMonitoredStatuses({ forceRefresh: true })}
+            onRefreshOneStatus={(rp) =>
+              refreshMonitoredStatuses({ rootPaths: [rp], forceRefresh: true })
+            }
+            onChangeSort={handleChangeProjectSort}
           />
-        ) : isSplitMode ? (
-          <div className="split-layout">
-            <div className="split-sidebar" style={{ width: `${splitLeftWidth}px` }}>
-              {renderPrimaryPane()}
+        )}
+
+        <div className="workbench-main">
+          {/* Current Conversation Bound Segment Banner */}
+          {sessionContext?.currentBoundSegment && workspace?.found && (
+            <div className="current-session-strip">
+              <span className="current-session-dot" />
+              <span className="current-session-label">
+                当前会话对应分段{' '}
+                <b className="mono">{sessionContext.currentBoundSegment.segmentId}</b>{' '}
+                {sessionContext.currentBoundSegment.segmentTitle}
+              </span>
+              <button
+                type="button"
+                className="current-session-jump"
+                onClick={() =>
+                  handleSelectStep(
+                    sessionContext.currentBoundSegment!.stepId,
+                    sessionContext.currentBoundSegment!.segmentId,
+                    'overview',
+                  )
+                }
+              >
+                定位本段
+              </button>
             </div>
+          )}
+
+          {/* Main Content Area */}
+          <main className="pane-body">
+            {primaryTab === 'git' ? (
+              <GitWorkbench
+                activeRoot={activeRoot}
+                workspace={workspace}
+                gitContext={gitContext}
+                currentStepDetail={stepDetail}
+                uiPrefs={uiPrefs}
+                viewportWidth={contentWidth}
+                canAttachContext={canAttach}
+                canSendMessage={canMessage}
+                canOpenFile={canAttach || canMessage}
+                navigationTarget={gitNavTarget}
+                callServerTool={callServerTool}
+                onJumpToTask={handleJumpFromGitToTask}
+                onGitMutated={() => {
+                  void reloadWorkspace(activeRootRef.current || undefined, {
+                    manual: manualLockRef.current,
+                    silent: true,
+                  });
+                }}
+                onDirtyCountChange={setGitDirtyCount}
+                onOpenNativeFileUri={handleOpenNativeFileUri}
+                onAttachContext={handleAttachContext}
+                onSendMessage={handleSendMessage}
+                onSaveGitPrefs={handleSaveGitPrefs}
+                onToast={showToast}
+              />
+            ) : isSplitMode ? (
+              <div className="split-layout">
+                <div className="split-sidebar" style={{ width: `${effectiveSplitLeftWidth}px` }}>
+                  {renderPrimaryPane()}
+                </div>
             <div className="split-resizer" onMouseDown={startSplitResize} />
             <div className="split-main">
               {docStack.length > 0 ? (
@@ -1823,7 +2359,9 @@ export default function App() {
         ) : (
           renderPrimaryPane()
         )}
-      </main>
+          </main>
+        </div>
+      </div>
 
       {/* Quick Search Modal */}
       {workspace && (
