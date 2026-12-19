@@ -14,17 +14,25 @@ import { loadStepDetail, loadStepsWorkspace, readLocalAsset, readWorkspaceDoc } 
 import {
   GitTracker,
   buildDefaultSegmentBranch,
+  buildDefaultStepBranch,
   extractSegmentIdFromBranch,
   extractSegmentIdFromMergeSubject,
+  extractStepIdFromBranch,
+  extractStepIdFromMergeSubject,
   extractTaskIdsFromCommitSubject,
   parseMergeBodyCommits,
+  resolveCommitStepContext,
 } from './git-tracker.mjs';
+import { pickDefaultMergeTarget } from './git-engine.mjs';
 import {
   SegmentSessionStore,
   buildCloseoutPrompt,
   buildConstructionPrompt,
   buildSegmentSessionTags,
   buildSegmentSessionTitle,
+  buildStepFinishCommand,
+  buildStepFinishPrompt,
+  buildStepLaunchPrompt,
   extractSegmentIdFromTags,
   extractSegmentIdFromText,
   isRawPromptLikeText,
@@ -338,42 +346,70 @@ async function testSessionStoreAndAutoDiscovery() {
       ],
     });
     assert.ok(
-      prompt.startsWith(
-        '/branch-execute branch=goal/13.12 .agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md\n',
-      ),
-      'Prompt must start with /branch-execute branch=goal/<N.M> <planDoc>',
+      prompt.startsWith('/step-work 13.12\n'),
+      'Prompt must start with /step-work <N.M>',
     );
+    assert.ok(prompt.includes('大步骤分支：step/13'));
+    assert.ok(prompt.includes('中步骤分支：step/13.12'));
     assert.ok(prompt.includes('- 13.12.1：拆分双面不透明通道'));
     assert.ok(prompt.includes('type(13.12.K): 摘要'));
-    assert.ok(prompt.includes('不再为 `13.12.K` 单独新建文档（`13.12.K-*.md`）或子文件夹（`13.12.K-*/`）'));
-    assert.ok(prompt.includes('未通过 `/merge-chain` 合入主干前'));
+    assert.ok(prompt.includes('不再为 `13.12.K` 单独新建文档或子文件夹'));
+    assert.ok(prompt.includes('/step-finish 13.12'));
     assert.ok(prompt.includes('全程用大白话写清'));
     assert.ok(prompt.includes('施工计划：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/施工计划：清理.md'));
     assert.ok(prompt.includes('段 README：.agents/docs/开发步骤/13-全项目分模块重构/13.12-清理/README.md'));
     assert.equal(buildSegmentSessionTitle('13.12', '清理'), '施工 13.12 · 清理');
     assert.deepEqual(buildSegmentSessionTags('13.12'), ['agy-steps', 'seg:13.12']);
+    assert.equal(buildStepFinishCommand({ segmentId: '13.12' }), '/step-finish 13.12');
+    assert.equal(buildStepFinishCommand({ stepId: 13 }), '/step-finish 13');
+
+    const stepLaunch = buildStepLaunchPrompt({
+      stepId: 13,
+      stepTitle: '全项目分模块重构',
+      readmePath: '.agents/docs/开发步骤/13-全项目分模块重构/README.md',
+      summary: '整步推进重构',
+      pendingSegments: [{ id: '13.12', title: '双面几何' }],
+    });
+    assert.ok(stepLaunch.startsWith('/step-work 13\n'));
+    assert.ok(stepLaunch.includes('step/13'));
+    assert.ok(stepLaunch.includes('/step-finish 13'));
 
     const closeout = buildCloseoutPrompt({
       segmentId: '13.12',
       segmentTitle: '双面几何阴影与法线修复',
       stepId: 13,
       stepTitle: '全项目分模块重构',
-      branchName: 'goal/13.12',
+      branchName: 'step/13.12',
+      stepBranchName: 'step/13',
       baseBranch: 'main',
       commitSha: '0d1e9cd',
       readmePath: '.agents/docs/开发步骤/13-全项目分模块重构/13.12-双面/README.md',
       stepReadmePath: '.agents/docs/开发步骤/13-全项目分模块重构/README.md',
       roadmapDoc: '.agents/docs/开发步骤/学习目标实现步骤.md',
     });
-    assert.ok(
-      closeout.startsWith('/merge-chain --source goal/13.12 --target main --message "feat(13.12): 双面几何阴影与法线修复"\n'),
-    );
-    assert.ok(closeout.includes('无需为小步骤补建 `13.12.K` 独立文档或文件夹'));
-    assert.ok(closeout.includes('全部必须用大白话写清楚'));
+    assert.ok(closeout.startsWith('/step-finish 13.12\n'));
+    assert.ok(closeout.includes('源分支：step/13.12 → 目标分支：step/13'));
+    assert.ok(closeout.includes('git merge --no-ff step/13.12'));
     assert.ok(closeout.includes('status: completed'));
-    assert.ok(closeout.includes('git branch -d goal/13.12'));
+    assert.ok(closeout.includes('git branch -d step/13.12'));
+
+    const stepFinish = buildStepFinishPrompt({
+      stepId: 13,
+      stepTitle: '全项目分模块重构',
+      branchName: 'step/13',
+      baseBranch: 'main',
+      mergedSegmentCount: 2,
+      totalSegmentCount: 2,
+    });
+    assert.ok(stepFinish.startsWith('/step-finish 13\n'));
+    assert.ok(stepFinish.includes('源分支：step/13 → 目标主干：main'));
+    assert.ok(stepFinish.includes('feat(step-13): 步骤 13 全项目分模块重构 全段收官'));
+    assert.ok(stepFinish.includes('git branch -d step/13'));
 
     const validIds = new Set(['13.11', '13.12', '13.13']);
+    assert.equal(extractSegmentIdFromText('/step-work 13.12', validIds)?.segmentId, '13.12');
+    assert.equal(extractSegmentIdFromText('/step-finish 13.13', validIds)?.segmentId, '13.13');
+    assert.equal(extractSegmentIdFromText('step/13.12', validIds)?.segmentId, '13.12');
     assert.equal(
       extractSegmentIdFromText('/branch-execute branch=goal/13.12 plans/x.md', validIds)?.segmentId,
       '13.12',
@@ -864,13 +900,50 @@ async function testSessionStoreAndAutoDiscovery() {
 }
 
 async function testGitTraceability() {
-  const validSegs = new Set(['13.10', '13.11', '13.12', '12.4']);
+  const validSteps = new Set([1, 2, 12, 13]);
+  const validSegs = new Set(['1.1', '1.2', '13.10', '13.11', '13.12', '12.4']);
 
-  // 1. Unit tests for branch, task commit, and merge-chain matchers
-  assert.equal(buildDefaultSegmentBranch('13.12'), 'goal/13.12');
+  // 1. Unit tests for two-tier step/segment branches, task commits, merge subjects & default merge target
+  assert.equal(buildDefaultStepBranch(1), 'step/1');
+  assert.equal(buildDefaultSegmentBranch('13.12'), 'step/13.12');
+  assert.equal(extractStepIdFromBranch('step/1', validSteps)?.stepId, 1);
+  assert.equal(extractStepIdFromBranch('step/1.2', validSteps), null, 'Segment branch must not match major step');
+  assert.equal(extractStepIdFromBranch('goal/13', validSteps)?.stepId, 13);
+  assert.equal(extractStepIdFromBranch('main', validSteps), null);
+
+  assert.equal(extractSegmentIdFromBranch('step/1.2', validSegs)?.segmentId, '1.2');
   assert.equal(extractSegmentIdFromBranch('goal/13.12', validSegs)?.segmentId, '13.12');
   assert.equal(extractSegmentIdFromBranch('step/13.11-cleanup', validSegs)?.segmentId, '13.11');
+  assert.equal(extractSegmentIdFromBranch('step/1', validSegs), null, 'Major step branch must not match segment');
   assert.equal(extractSegmentIdFromBranch('main', validSegs), null);
+
+  assert.equal(
+    extractStepIdFromMergeSubject('feat(step-1): 步骤 1 基础底座 全段收官', validSteps)?.stepId,
+    1,
+  );
+  assert.equal(
+    extractStepIdFromMergeSubject("Merge branch 'step/2'", validSteps)?.stepId,
+    2,
+  );
+  assert.equal(
+    extractStepIdFromMergeSubject('feat(1.1): 不应匹配大步骤', validSteps),
+    null,
+  );
+  assert.equal(
+    extractStepIdFromMergeSubject('docs(step-1): 启动步骤 1 施工', validSteps),
+    null,
+    'Kickoff docs commit must not falsely match as a step merge commit',
+  );
+
+  // Two-tier default merge target selection
+  const twoTierLocalBranches = [{ name: 'main' }, { name: 'step/1' }, { name: 'step/1.2' }];
+  assert.equal(pickDefaultMergeTarget('step/1.2', twoTierLocalBranches), 'step/1');
+  assert.equal(pickDefaultMergeTarget('step/1', twoTierLocalBranches), 'main');
+  assert.equal(
+    pickDefaultMergeTarget('goal/13.12', [{ name: 'main' }, { name: 'goal/13.12' }]),
+    'main',
+    'Legacy single-tier branch without step/13 falls back to main',
+  );
 
   assert.deepEqual(extractTaskIdsFromCommitSubject('feat(13.12.1): 阴影命令环拆分', validSegs), ['13.12.1']);
   assert.deepEqual(extractTaskIdsFromCommitSubject('fix(13.12.10): 第十项', validSegs), ['13.12.10']);
@@ -934,7 +1007,210 @@ async function testGitTraceability() {
 
     const nonGitCtx = await tracker.resolveWorkspaceGitContext(nonGitDir, fakeWs);
     assert.equal(nonGitCtx.isGitRepo, false);
+    assert.deepEqual(nonGitCtx.stepsById, {});
     assert.deepEqual(nonGitCtx.segmentsById, {});
+
+    // 2b. Empty/messy Git repo (no commits yet) must degrade gracefully without throwing
+    const emptyGitDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-emptygit-'));
+    try {
+      await execFileAsync('git', ['init', '-b', 'main'], { cwd: emptyGitDir, windowsHide: true });
+      const emptyCtx = await tracker.resolveWorkspaceGitContext(emptyGitDir, fakeWs);
+      assert.deepEqual(emptyCtx.stepsById, {});
+      assert.deepEqual(emptyCtx.segmentsById, {});
+    } finally {
+      await fs.rm(emptyGitDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    // 2c. Full two-tier Git lifecycle: main -> step/1 -> step/1.1 & step/1.2 -> merge back to step/1 -> merge to main
+    const twoTierDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-twotier-'));
+    try {
+      const git2 = (args) =>
+        execFileAsync('git', args, { cwd: twoTierDir, windowsHide: true, encoding: 'utf8' });
+      const twoTierWs = {
+        found: true,
+        steps: [
+          {
+            id: 1,
+            title: '核心底座',
+            status: 'in_progress',
+            statusLabel: '施工中',
+            segments: [
+              { id: '1.1', title: '数据模型', status: 'completed', statusLabel: '收官', taskCount: 2 },
+              { id: '1.2', title: '交互联动', status: 'in_progress', statusLabel: '施工中', taskCount: 1 },
+            ],
+          },
+        ],
+      };
+
+      await git2(['init', '-b', 'main']);
+      await git2(['config', 'user.name', 'Test User']);
+      await git2(['config', 'user.email', 'test@example.com']);
+      await fs.writeFile(path.join(twoTierDir, 'README.md'), 'root\n', 'utf8');
+      await git2(['add', 'README.md']);
+      await git2(['commit', '-m', 'chore: init']);
+
+      // Fork major step branch step/1 from main with kickoff anchor
+      await git2(['switch', '-c', 'step/1']);
+      await fs.writeFile(path.join(twoTierDir, 'step1.md'), 'kickoff\n', 'utf8');
+      await git2(['add', 'step1.md']);
+      await git2(['commit', '-m', 'docs(step-1): 启动步骤 1 施工']);
+
+      // Fork medium step branch step/1.1 from step/1, commit 1.1.1 & 1.1.2, then --no-ff merge back to step/1
+      await git2(['switch', '-c', 'step/1.1']);
+      await fs.writeFile(path.join(twoTierDir, 'm1.txt'), '1.1.1\n', 'utf8');
+      await git2(['add', 'm1.txt']);
+      await git2(['commit', '-m', 'feat(1.1.1): 建立基础模型', '-m', '- 改动落点：m1.txt\n- 验收：单测通过']);
+      const { stdout: s111 } = await git2(['rev-parse', '--short', 'HEAD']);
+      await fs.writeFile(path.join(twoTierDir, 'm2.txt'), '1.1.2\n', 'utf8');
+      await git2(['add', 'm2.txt']);
+      await git2(['commit', '-m', 'test(1.1.2): 补齐模型单测']);
+      const { stdout: s112 } = await git2(['rev-parse', '--short', 'HEAD']);
+
+      await git2(['switch', 'step/1']);
+      await git2([
+        'merge',
+        '--no-ff',
+        'step/1.1',
+        '-m',
+        'feat(1.1): 数据模型收官',
+        '-m',
+        `合入 2 个提交：\n  - ${s111.trim()} feat(1.1.1): 建立基础模型\n  - ${s112.trim()} test(1.1.2): 补齐模型单测`,
+      ]);
+      const { stdout: m11Sha } = await git2(['rev-parse', '--short', 'HEAD']);
+      await git2(['branch', '-d', 'step/1.1']);
+
+      // Fork medium step branch step/1.2 from updated step/1, commit 1.2.1 (unmerged)
+      await git2(['switch', '-c', 'step/1.2']);
+      await fs.writeFile(path.join(twoTierDir, 'ui.txt'), '1.2.1\n', 'utf8');
+      await git2(['add', 'ui.txt']);
+      await git2(['commit', '-m', 'feat(1.2.1): 完成交互联动', '-m', '- 改动落点：ui.txt']);
+      const { stdout: s121 } = await git2(['rev-parse', '--short', 'HEAD']);
+
+      // Mid-step check: step/1 open, 1.1 merged into step/1 (not main), 1.2 active off step/1
+      const midCtx = await tracker.resolveWorkspaceGitContext(twoTierDir, twoTierWs, { forceRefresh: true });
+      assert.equal(midCtx.isGitRepo, true);
+      assert.equal(midCtx.stepsById?.[1]?.branchName, 'step/1');
+      assert.equal(midCtx.stepsById?.[1]?.awaitingMerge, true);
+      assert.equal(midCtx.stepsById?.[1]?.merged, false);
+      assert.equal(midCtx.stepsById?.[1]?.mergedSegmentCount, 1);
+      assert.deepEqual(midCtx.stepsById?.[1]?.activeSegmentBranches, ['step/1.2']);
+
+      assert.equal(midCtx.segmentsById['1.1']?.merged, true);
+      assert.equal(midCtx.segmentsById['1.1']?.mergedToMain, false, '1.1 merged to step/1, not main yet');
+      assert.equal(midCtx.segmentsById['1.1']?.mergedInto, 'step/1');
+      assert.equal(midCtx.segmentsById['1.1']?.mergeCommit?.commitCount, 2);
+
+      assert.equal(midCtx.segmentsById['1.2']?.branchName, 'step/1.2');
+      assert.equal(midCtx.segmentsById['1.2']?.mergeTarget, 'step/1');
+      assert.equal(midCtx.segmentsById['1.2']?.aheadCount, 1, 'step/1.2 ahead count must compare against step/1, not main');
+      assert.equal(midCtx.segmentsById['1.2']?.awaitingMerge, true);
+      assert.equal(midCtx.segmentsById['1.2']?.merged, false);
+
+      // Step detail mid-flight enrichment
+      const midDetail = await tracker.enrichStepDetailWithGit(
+        twoTierDir,
+        {
+          id: 1,
+          title: '核心底座',
+          status: 'in_progress',
+          statusLabel: '施工中',
+          segments: [
+            {
+              id: '1.1',
+              status: 'completed',
+              statusLabel: '收官',
+              tasks: [
+                { id: '1.1.1', plan: '模型', result: '', docPath: null, docLabel: '' },
+                { id: '1.1.2', plan: '单测', result: '', docPath: null, docLabel: '' },
+              ],
+            },
+            {
+              id: '1.2',
+              status: 'in_progress',
+              statusLabel: '施工中',
+              tasks: [{ id: '1.2.1', plan: '联动', result: '', docPath: null, docLabel: '' }],
+            },
+          ],
+        },
+        { forceRefresh: true },
+      );
+      assert.equal(midDetail.git?.branchName, 'step/1');
+      assert.equal(midDetail.git?.mergedSegmentCount, 1);
+      assert.equal(midDetail.segments[0].git.mergedInto, 'step/1');
+      assert.equal(midDetail.segments[0].git.mergedToMain, false);
+      assert.equal(midDetail.segments[0].tasks[0].commits.length, 1);
+      assert.equal(midDetail.segments[1].git.mergeTarget, 'step/1');
+      assert.equal(midDetail.segments[1].git.aheadCount, 1);
+
+      // Finish 1.2 -> step/1, then finish step/1 -> main
+      await git2(['switch', 'step/1']);
+      await git2([
+        'merge',
+        '--no-ff',
+        'step/1.2',
+        '-m',
+        'feat(1.2): 交互联动收官',
+        '-m',
+        `合入 1 个提交：\n  - ${s121.trim()} feat(1.2.1): 完成交互联动`,
+      ]);
+      const { stdout: m12Sha } = await git2(['rev-parse', '--short', 'HEAD']);
+      await git2(['branch', '-d', 'step/1.2']);
+
+      await git2(['switch', 'main']);
+      const stepMergeBody = `合入步骤 1 共 2 个分段：\n  - ${m11Sha.trim()} feat(1.1): 数据模型收官\n  - ${m12Sha.trim()} feat(1.2): 交互联动收官`;
+      await git2([
+        'merge',
+        '--no-ff',
+        'step/1',
+        '-m',
+        'feat(step-1): 步骤 1 核心底座 全段收官',
+        '-m',
+        stepMergeBody,
+      ]);
+      const { stdout: stepMergeFullSha } = await git2(['rev-parse', 'HEAD']);
+      await git2(['branch', '-d', 'step/1']);
+
+      // Post-closeout check: step/1 merged into main, and nested 1.1 & 1.2 merges remain traceable on main!
+      const finalCtx = await tracker.resolveWorkspaceGitContext(twoTierDir, twoTierWs, { forceRefresh: true });
+      assert.equal(finalCtx.stepsById?.[1]?.branchName, null);
+      assert.equal(finalCtx.stepsById?.[1]?.merged, true);
+      assert.equal(finalCtx.stepsById?.[1]?.awaitingMerge, false);
+      assert.equal(finalCtx.stepsById?.[1]?.mergeCommit?.commitCount, 2);
+      assert.equal(finalCtx.segmentsById['1.1']?.merged, true);
+      assert.equal(finalCtx.segmentsById['1.1']?.mergedToMain, true);
+      assert.equal(finalCtx.segmentsById['1.1']?.mergedInto, 'main');
+      assert.equal(finalCtx.segmentsById['1.2']?.merged, true);
+      assert.equal(finalCtx.segmentsById['1.2']?.mergedToMain, true);
+      assert.equal(finalCtx.segmentsById['1.2']?.mergedInto, 'main');
+
+      // Major-step merge commit resolves cleanly via resolveCommitStepContext
+      const stepMergeLink = await resolveCommitStepContext(
+        twoTierDir,
+        {
+          hash: stepMergeFullSha.trim(),
+          shortHash: stepMergeFullSha.trim().slice(0, 7),
+          parents: ['aaaaaaa', 'bbbbbbb'],
+          subject: 'feat(step-1): 步骤 1 核心底座 全段收官',
+          body: stepMergeBody,
+          refs: [],
+        },
+        twoTierWs,
+      );
+      assert.equal(stepMergeLink?.kind, 'step_merge');
+      assert.equal(stepMergeLink?.stepId, 1);
+      assert.equal(stepMergeLink?.segmentId, '');
+      assert.equal(stepMergeLink?.mergeBodyCommits?.length, 2);
+      assert.equal(stepMergeLink?.mergeBodyCommits?.[0]?.segmentId, '1.1');
+      assert.equal(stepMergeLink?.mergeBodyCommits?.[1]?.segmentId, '1.2');
+
+      // Detached HEAD graceful check
+      await git2(['checkout', '--detach', 'HEAD']);
+      const detachedCtx = await tracker.resolveWorkspaceGitContext(twoTierDir, twoTierWs, { forceRefresh: true });
+      assert.equal(detachedCtx.isGitRepo, true);
+      assert.equal(detachedCtx.stepsById?.[1]?.merged, true);
+    } finally {
+      await fs.rm(twoTierDir, { recursive: true, force: true }).catch(() => {});
+    }
 
     // 3. Synthetic Git repo with 13.11 merge-chain + 13.12 active branch & N.M.K commits
     const git = (args) =>
@@ -1100,6 +1376,223 @@ async function testMcpServerRoundtrip() {
     assert.ok(names.includes('steps_unbind_segment_session'), 'steps_unbind_segment_session tool must exist');
     assert.ok(names.includes('steps_launch_segment_session'), 'steps_launch_segment_session tool must exist');
     assert.ok(names.includes('steps_pin_session'), 'steps_pin_session tool must exist');
+    for (const gitTool of [
+      'steps_git_load',
+      'steps_git_poll',
+      'steps_git_working_status',
+      'steps_git_working_diff',
+      'steps_git_history',
+      'steps_git_commit_detail',
+      'steps_git_commit_file_diff',
+      'steps_git_stage',
+      'steps_git_unstage',
+      'steps_git_discard',
+      'steps_git_commit',
+      'steps_git_checkout',
+      'steps_git_stash',
+      'steps_git_push',
+      'steps_git_merge_chain_preview',
+      'steps_git_merge_chain',
+      'steps_git_auto_commit_start',
+      'steps_git_auto_commit_status',
+      'steps_git_auto_commit_cancel',
+    ]) {
+      assert.ok(names.includes(gitTool), `${gitTool} tool must exist`);
+    }
+
+    // Synthetic Steps + Git repo roundtrip covering embedded Git workbench & bidirectional Step<->Commit links
+    const synGitRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-steps-git-wb-'));
+    try {
+      const runSynGit = (args) =>
+        execFileAsync('git', args, { cwd: synGitRoot, windowsHide: true });
+      await runSynGit(['init', '-b', 'main']);
+      await runSynGit(['config', 'user.email', 'test@example.com']);
+      await runSynGit(['config', 'user.name', 'Test User']);
+
+      const step1Dir = path.join(synGitRoot, '.agents', 'docs', '开发步骤', '1-基础架构');
+      const seg11Dir = path.join(step1Dir, '1.1-核心模块');
+      const seg12Dir = path.join(step1Dir, '1.2-增量能力');
+      await fs.mkdir(seg11Dir, { recursive: true });
+      await fs.mkdir(seg12Dir, { recursive: true });
+      await fs.writeFile(
+        path.join(synGitRoot, '.agents', 'docs', '开发步骤', '学习目标实现步骤.md'),
+        '---\nschema: agy-steps/v1\nkind: roadmap\nproject: syn-git\ntitle: 测试Git联调\ncurrent_step: 1\nnext_segment: "1.2"\n---\n# 路线图\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(step1Dir, 'README.md'),
+        '---\nschema: agy-steps/v1\nkind: step\nid: 1\ntitle: 基础架构\nstatus: in_progress\nstatus_label: 施工中\nsummary: 测试\n---\n# 步骤 1\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(seg11Dir, 'README.md'),
+        '---\nschema: agy-steps/v1\nkind: segment\nid: "1.1"\nstep: 1\ntitle: 核心模块\nstatus: completed\nstatus_label: 收官\nsummary: 已完成\n---\n# 1.1 核心模块\n\n## 任务与记录\n\n| 编号 | 打算做什么 | 结果 |\n|---|---|---|\n| 1.1.1 | 搭建配置解析器 | 已落地 |\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(seg12Dir, 'README.md'),
+        '---\nschema: agy-steps/v1\nkind: segment\nid: "1.2"\nstep: 1\ntitle: 增量能力\nstatus: in_progress\nstatus_label: 施工中\nsummary: 进行中\n---\n# 1.2 增量能力\n\n## 任务与记录\n\n| 编号 | 打算做什么 | 结果 |\n|---|---|---|\n| 1.2.1 | 实现缓存层 | 进行中 |\n',
+        'utf8',
+      );
+      await fs.writeFile(path.join(synGitRoot, 'app.txt'), 'line 1\nline 2\n', 'utf8');
+      await runSynGit(['add', '-A']);
+      await runSynGit(['commit', '-m', 'chore: init repo']);
+
+      // Segment 1.1 branch + task commit + merge-chain style merge into main
+      await runSynGit(['checkout', '-b', 'goal/1.1']);
+      await fs.writeFile(path.join(synGitRoot, 'app.txt'), 'line 1\nline 2 parser\n', 'utf8');
+      await runSynGit(['add', 'app.txt']);
+      await runSynGit(['commit', '-m', 'feat(1.1.1): 搭建配置解析器']);
+      const { stdout: taskShaOut } = await runSynGit(['rev-parse', '--short', 'HEAD']);
+      const task111Sha = taskShaOut.trim();
+      await runSynGit(['checkout', 'main']);
+      await runSynGit([
+        'merge',
+        '--no-ff',
+        'goal/1.1',
+        '-m',
+        'feat(1.1): 核心模块收官',
+        '-m',
+        `合入 1 个提交：\n  - ${task111Sha} feat(1.1.1): 搭建配置解析器`,
+      ]);
+      const { stdout: mergeShaOut } = await runSynGit(['rev-parse', 'HEAD']);
+      const merge11Sha = mergeShaOut.trim();
+      await runSynGit(['branch', '-d', 'goal/1.1']);
+
+      // Segment 1.2 active branch + working tree change
+      await runSynGit(['checkout', '-b', 'goal/1.2']);
+      await fs.writeFile(path.join(synGitRoot, 'cache.txt'), 'cache v1\n', 'utf8');
+
+      // 1. open_steps_view with tab=git and commit
+      const openGitRes = await client.callTool({
+        name: 'open_steps_view',
+        arguments: { rootPath: synGitRoot, tab: 'git', commit: task111Sha },
+      });
+      assert.notEqual(openGitRes.isError, true, 'open_steps_view(tab=git) should succeed');
+      assert.equal(openGitRes.structuredContent?.initialTab, 'git');
+      assert.equal(openGitRes.structuredContent?.initialCommit, task111Sha);
+      assert.equal(openGitRes.structuredContent?.gitContext?.workingDirtyCount, 1);
+
+      // 2. steps_git_load
+      const loadRes = await client.callTool({
+        name: 'steps_git_load',
+        arguments: { rootPath: synGitRoot },
+      });
+      assert.notEqual(loadRes.isError, true, 'steps_git_load should succeed');
+      assert.equal(loadRes.structuredContent?.isGitRepo, true);
+      assert.equal(loadRes.structuredContent?.overview?.branch, 'goal/1.2');
+      assert.equal(loadRes.structuredContent?.status?.counts?.untracked, 1);
+      assert.ok(loadRes.structuredContent?.history?.commits?.length >= 3);
+
+      // 3. steps_git_commit_detail for task commit -> resolves stepLink with task plan!
+      const taskDetailRes = await client.callTool({
+        name: 'steps_git_commit_detail',
+        arguments: { rootPath: synGitRoot, hash: task111Sha },
+      });
+      assert.notEqual(taskDetailRes.isError, true);
+      assert.equal(taskDetailRes.structuredContent?.stepLink?.kind, 'task');
+      assert.equal(taskDetailRes.structuredContent?.stepLink?.stepId, 1);
+      assert.equal(taskDetailRes.structuredContent?.stepLink?.segmentId, '1.1');
+      assert.equal(taskDetailRes.structuredContent?.stepLink?.tasks?.[0]?.id, '1.1.1');
+      assert.equal(taskDetailRes.structuredContent?.stepLink?.tasks?.[0]?.plan, '搭建配置解析器');
+
+      // 4. steps_git_commit_detail for merge commit -> resolves kind=merge + mergeBodyCommits
+      const mergeDetailRes = await client.callTool({
+        name: 'steps_git_commit_detail',
+        arguments: { rootPath: synGitRoot, hash: merge11Sha },
+      });
+      assert.notEqual(mergeDetailRes.isError, true);
+      assert.equal(mergeDetailRes.structuredContent?.stepLink?.kind, 'merge');
+      assert.equal(mergeDetailRes.structuredContent?.stepLink?.segmentId, '1.1');
+      assert.equal(mergeDetailRes.structuredContent?.stepLink?.mergeBodyCommits?.length, 1);
+      assert.equal(mergeDetailRes.structuredContent?.stepLink?.mergeBodyCommits?.[0]?.taskIds?.[0], '1.1.1');
+
+      // 5. Commit file diff + working diff + stage + commit
+      const commitDiffRes = await client.callTool({
+        name: 'steps_git_commit_file_diff',
+        arguments: { rootPath: synGitRoot, hash: task111Sha, filePath: 'app.txt' },
+      });
+      assert.notEqual(commitDiffRes.isError, true);
+      assert.equal(commitDiffRes.structuredContent?.additions, 1);
+
+      const workDiffRes = await client.callTool({
+        name: 'steps_git_working_diff',
+        arguments: { rootPath: synGitRoot, filePath: 'cache.txt', untracked: true },
+      });
+      assert.notEqual(workDiffRes.isError, true);
+      assert.equal(workDiffRes.structuredContent?.additions, 1);
+
+      const stageRes = await client.callTool({
+        name: 'steps_git_stage',
+        arguments: { rootPath: synGitRoot, paths: ['cache.txt'] },
+      });
+      assert.notEqual(stageRes.isError, true);
+      assert.equal(stageRes.structuredContent?.status?.counts?.staged, 1);
+
+      const commitRes = await client.callTool({
+        name: 'steps_git_commit',
+        arguments: { rootPath: synGitRoot, message: 'feat(1.2.1): 实现缓存层' },
+      });
+      assert.notEqual(commitRes.isError, true);
+      assert.equal(commitRes.structuredContent?.status?.counts?.total, 0);
+
+      // 6. Merge Chain preview & execute (goal/1.2 -> main)
+      const mcPrev = await client.callTool({
+        name: 'steps_git_merge_chain_preview',
+        arguments: { rootPath: synGitRoot, source: 'goal/1.2', target: 'main' },
+      });
+      assert.notEqual(mcPrev.isError, true);
+      assert.equal(mcPrev.structuredContent?.canExecute, true);
+      assert.equal(mcPrev.structuredContent?.incomingCommits?.length, 1);
+
+      const mcExec = await client.callTool({
+        name: 'steps_git_merge_chain',
+        arguments: {
+          rootPath: synGitRoot,
+          source: 'goal/1.2',
+          target: 'main',
+          message: 'feat(1.2): 增量能力收官',
+          deleteSource: true,
+          push: false,
+        },
+      });
+      assert.notEqual(mcExec.isError, true);
+      assert.equal(mcExec.structuredContent?.ok, true);
+      assert.equal(mcExec.structuredContent?.sourceDeleted, true);
+      assert.equal(mcExec.structuredContent?.overview?.branch, 'main');
+
+      // 7. steps_save_prefs with Git preferences
+      const prefsRes = await client.callTool({
+        name: 'steps_save_prefs',
+        arguments: { gitDiffMode: 'split', gitIgnoreWhitespace: true, gitAutoPush: true },
+      });
+      assert.notEqual(prefsRes.isError, true);
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.gitDiffMode, 'split');
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.gitIgnoreWhitespace, true);
+      assert.equal(prefsRes.structuredContent?.uiPrefs?.gitAutoPush, true);
+
+      // Direct unit sanity check for resolveCommitStepContext
+      const synWs = await loadStepsWorkspace(synGitRoot);
+      const directCtx = await resolveCommitStepContext(
+        synGitRoot,
+        {
+          hash: 'deadbeef',
+          shortHash: 'deadbee',
+          parents: ['1111111'],
+          subject: 'feat(1.1.1): 搭建配置解析器',
+          body: '',
+          refs: [],
+        },
+        synWs,
+        loadStepDetail,
+      );
+      assert.equal(directCtx?.segmentId, '1.1');
+      assert.equal(directCtx?.tasks?.[0]?.plan, '搭建配置解析器');
+
+      console.log('[mcp-git] OK — embedded Git workbench, diff, stage/commit, merge-chain, and bidirectional Step<->Commit links verified');
+    } finally {
+      await fs.rm(synGitRoot, { recursive: true, force: true }).catch(() => {});
+    }
 
     const resources = await client.listResources();
     assert.ok(
