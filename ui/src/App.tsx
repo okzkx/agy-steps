@@ -35,6 +35,7 @@ import {
   buildSegmentSessionTitle,
   buildStepFinishPrompt,
   buildStepLaunchPrompt,
+  buildStepSessionTitle,
   extractNewConversationId,
 } from './sessionPrompt';
 import type {
@@ -278,6 +279,7 @@ export default function App() {
   const [sessionContext, setSessionContext] = useState<SessionContextPayload | null>(null);
   const [gitContext, setGitContext] = useState<GitContextPayload | null>(null);
   const [launchingSegmentId, setLaunchingSegmentId] = useState<string | null>(null);
+  const [launchingStepId, setLaunchingStepId] = useState<number | null>(null);
   const [pinningConvId, setPinningConvId] = useState<string | null>(null);
   const [sessionModalTarget, setSessionModalTarget] = useState<SegmentLaunchTarget | null>(null);
   const [projectConversations, setProjectConversations] = useState<ProjectConversationEntry[]>([]);
@@ -1151,6 +1153,17 @@ export default function App() {
     [app, showToast],
   );
 
+  const handleReadWorkspaceDoc = useCallback(
+    async (relPath: string): Promise<DocReadResult> => {
+      if (!activeRoot) throw new Error('尚未加载工作区');
+      return callServerTool<DocReadResult>('steps_read_doc', {
+        rootPath: activeRoot,
+        relPath,
+      });
+    },
+    [activeRoot, callServerTool],
+  );
+
   const handleLoadLocalAsset = useCallback(
     async (baseRelPath: string, assetHref: string): Promise<string | null> => {
       if (!activeRoot) return null;
@@ -1168,39 +1181,60 @@ export default function App() {
     [activeRoot, callServerTool],
   );
 
-  const copyTextSilently = useCallback((text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(clean).catch(() => {
+  const copyTextToClipboard = useCallback(
+    async (text: string): Promise<boolean> => {
+      const clean = text.trim();
+      if (!clean) return false;
+
+      if (navigator.clipboard?.writeText) {
         try {
-          const ta = document.createElement('textarea');
-          ta.value = clean;
-          ta.style.position = 'fixed';
-          ta.style.opacity = '0';
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
+          await navigator.clipboard.writeText(clean);
+          return true;
         } catch {
-          // Ignore clipboard fallback failure
+          // Sandboxed MCP App iframe often blocks Async Clipboard API; continue to fallbacks
         }
-      });
-    } else {
+      }
+
       try {
         const ta = document.createElement('textarea');
         ta.value = clean;
+        ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
         ta.style.opacity = '0';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
-        document.execCommand('copy');
+        const copied = document.execCommand('copy');
         document.body.removeChild(ta);
+        if (copied) return true;
       } catch {
-        // Ignore clipboard fallback failure
+        // Fall through to server-side OS clipboard fallback
       }
-    }
-  }, []);
+
+      if (!previewBridge && app) {
+        try {
+          const res = await callServerTool<{ ok?: boolean }>('steps_copy_clipboard', {
+            text: clean,
+          });
+          if (res?.ok) return true;
+        } catch {
+          // Ignore server clipboard failure
+        }
+      }
+
+      return false;
+    },
+    [app, callServerTool, previewBridge],
+  );
+
+  const copyTextSilently = useCallback(
+    (text: string) => {
+      void copyTextToClipboard(text);
+    },
+    [copyTextToClipboard],
+  );
 
   const handleOpenNativeFile = useCallback(
     async (relPath: string) => {
@@ -1396,62 +1430,22 @@ export default function App() {
     (sha: string, label: string) => {
       const text = sha.trim();
       if (!text) return;
-      const done = () => showToast(`已复制 ${label} 提交 ${text}`);
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(text)
-          .then(done)
-          .catch(() => {
-            try {
-              const ta = document.createElement('textarea');
-              ta.value = text;
-              ta.style.position = 'fixed';
-              ta.style.opacity = '0';
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              document.body.removeChild(ta);
-              done();
-            } catch {
-              showToast(`${label} 提交：${text}`);
-            }
-          });
-      } else {
-        showToast(`${label} 提交：${text}`);
-      }
+      void copyTextToClipboard(text).then((ok) => {
+        showToast(ok ? `已复制 ${label} 提交 ${text}` : `${label} 提交：${text}`);
+      });
     },
-    [showToast],
+    [copyTextToClipboard, showToast],
   );
 
   const handleCopyStepCommand = useCallback(
     (cmd: string, label: string) => {
       const text = cmd.trim();
       if (!text) return;
-      const done = () => showToast(`已复制 ${label}：${text}`);
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(text)
-          .then(done)
-          .catch(() => {
-            try {
-              const ta = document.createElement('textarea');
-              ta.value = text;
-              ta.style.position = 'fixed';
-              ta.style.opacity = '0';
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              document.body.removeChild(ta);
-              done();
-            } catch {
-              showToast(text);
-            }
-          });
-      } else {
-        showToast(text);
-      }
+      void copyTextToClipboard(text).then((ok) => {
+        showToast(ok ? `已复制 ${label}：${text}` : text);
+      });
     },
-    [showToast],
+    [copyTextToClipboard, showToast],
   );
 
   const handleCloseoutSegment = useCallback(
@@ -1477,53 +1471,123 @@ export default function App() {
         return;
       }
 
-      const fallbackMsg = `已复制 ${target.segmentId} 收官指令，请在目标工程会话粘贴发送`;
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(prompt)
-          .then(() => showToast(fallbackMsg))
-          .catch(() => showToast(`请在对话中发送 /step-finish ${target.segmentId}`));
+      const copied = await copyTextToClipboard(prompt);
+      if (copied) {
+        showToast(`已复制 ${target.segmentId} 收官指令到剪贴板，请在目标工程会话粘贴发送`);
       } else {
         showToast(`请在对话中发送 /step-finish ${target.segmentId}`);
       }
     },
-    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+    [
+      app,
+      canMessage,
+      copyTextToClipboard,
+      previewBridge,
+      sessionContext?.workspaceMatchesCurrent,
+      showToast,
+    ],
   );
 
   const handleStartStep = useCallback(
     async (target: StepLaunchTarget) => {
       const prompt = buildStepLaunchPrompt(target);
+      const expectedTitle = buildStepSessionTitle(target.stepId, target.stepTitle || '');
       const sameProject = sessionContext?.workspaceMatchesCurrent !== false;
+      setLaunchingStepId(target.stepId);
 
-      if (app && canMessage && sameProject) {
-        try {
-          await app.sendMessage({
-            role: 'user',
-            content: [{ type: 'text', text: prompt }],
-          });
-          showToast(`已发送步骤 ${target.stepId} 启动指令（/step-work ${target.stepId}）`);
-          return;
-        } catch {
-          // Fall through to clipboard fallback
+      try {
+        if (app && canMessage && sameProject) {
+          try {
+            const sendRes = await app.sendMessage({
+              role: 'user',
+              content: [{ type: 'text', text: prompt }],
+              _meta: {
+                'com.google.antigravity/message': {
+                  target: 'new',
+                },
+              },
+            } as Parameters<McpAppInstance['sendMessage']>[0]);
+            if (!sendRes?.isError) {
+              const newConvId = extractNewConversationId(sendRes);
+              if (newConvId && activeRoot && sessionContext?.lsApiAvailable) {
+                void callServerTool('steps_pin_session', {
+                  rootPath: activeRoot,
+                  conversationId: newConvId,
+                  pinned: true,
+                }).catch(() => {});
+              }
+              showToast(
+                `已自动发起步骤 ${target.stepId} 新会话（/step-work ${target.stepId}），可在左侧会话栏切换`,
+              );
+              return;
+            }
+          } catch {
+            // Fall through to server create or clipboard fallback
+          }
         }
-      }
 
-      if (previewBridge) {
-        showToast(`已发送步骤 ${target.stepId} 启动指令（/step-work ${target.stepId}）`);
-        return;
-      }
+        if (activeRoot && sessionContext?.lsApiAvailable && sessionContext?.targetProjectId) {
+          try {
+            const launched = await callServerTool<{
+              conversationId: string;
+              title: string;
+              pinned?: boolean;
+              sessionContext?: SessionContextPayload;
+            }>('steps_launch_step_session', {
+              rootPath: activeRoot,
+              stepId: target.stepId,
+              stepTitle: target.stepTitle,
+              stepBranchName: target.stepBranchName,
+              readmePath: target.readmePath,
+              summary: target.summary,
+              pendingSegments: target.pendingSegments,
+              prompt,
+            });
+            if (launched.sessionContext) {
+              setSessionContext(launched.sessionContext);
+              sessionsSigRef.current = launched.sessionContext.sessionsSignature || '';
+            }
+            const finalTitle = launched.title || expectedTitle;
+            showToast(
+              launched.pinned
+                ? `已开启并置顶「${finalTitle}」，请在左侧会话栏顶部点击切入`
+                : `已开启新会话「${finalTitle}」，可在左侧会话列表切换`,
+            );
+            return;
+          } catch {
+            // Fall through to clipboard fallback
+          }
+        }
 
-      const fallbackMsg = `已复制步骤 ${target.stepId} 启动指令，请在目标工程会话粘贴发送`;
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(prompt)
-          .then(() => showToast(fallbackMsg))
-          .catch(() => showToast(`请在对话中发送 /step-work ${target.stepId}`));
-      } else {
-        showToast(`请在对话中发送 /step-work ${target.stepId}`);
+        if (previewBridge) {
+          showToast(`已自动发起步骤 ${target.stepId} 新会话（/step-work ${target.stepId}）`);
+          return;
+        }
+
+        const copied = await copyTextToClipboard(prompt);
+        if (copied) {
+          showToast(
+            `当前视图无法自动新建会话，已复制步骤 ${target.stepId} 启动指令到剪贴板，请在新会话粘贴发送`,
+          );
+        } else {
+          showToast(`请在对话中发送 /step-work ${target.stepId}`);
+        }
+      } finally {
+        setLaunchingStepId(null);
       }
     },
-    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+    [
+      activeRoot,
+      app,
+      callServerTool,
+      canMessage,
+      copyTextToClipboard,
+      previewBridge,
+      sessionContext?.lsApiAvailable,
+      sessionContext?.targetProjectId,
+      sessionContext?.workspaceMatchesCurrent,
+      showToast,
+    ],
   );
 
   const handleCloseoutStep = useCallback(
@@ -1549,17 +1613,21 @@ export default function App() {
         return;
       }
 
-      const fallbackMsg = `已复制步骤 ${target.stepId} 整步收官指令，请在目标工程会话粘贴发送`;
-      if (navigator.clipboard?.writeText) {
-        navigator.clipboard
-          .writeText(prompt)
-          .then(() => showToast(fallbackMsg))
-          .catch(() => showToast(`请在对话中发送 /step-finish ${target.stepId}`));
+      const copied = await copyTextToClipboard(prompt);
+      if (copied) {
+        showToast(`已复制步骤 ${target.stepId} 整步收官指令到剪贴板，请在目标工程会话粘贴发送`);
       } else {
         showToast(`请在对话中发送 /step-finish ${target.stepId}`);
       }
     },
-    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+    [
+      app,
+      canMessage,
+      copyTextToClipboard,
+      previewBridge,
+      sessionContext?.workspaceMatchesCurrent,
+      showToast,
+    ],
   );
 
   const refreshSessionsModalData = useCallback(
@@ -1761,7 +1829,12 @@ export default function App() {
           if (hostRejected) {
             const ok = await fallbackServerCreate();
             if (!ok) {
-              showToast('宿主拒绝创建后台新会话，请稍后重试或手动新建后关联');
+              const copied = await copyTextToClipboard(prompt);
+              showToast(
+                copied
+                  ? `宿主拒绝自动新建会话，已复制分段 ${target.segmentId} 施工指令到剪贴板`
+                  : '宿主拒绝创建后台新会话，请稍后重试或手动新建后关联',
+              );
             }
           } else if (newConvId) {
             const bound = await callServerTool<{
@@ -1817,10 +1890,13 @@ export default function App() {
         } else {
           const ok = await fallbackServerCreate();
           if (!ok) {
+            const copied = await copyTextToClipboard(prompt);
             showToast(
-              sameProject
-                ? '当前视图不支持直接新建会话，请在对话侧栏中使用'
-                : '当前面板已切换到其他工程，请先切到该工程会话后再一键开启专属会话',
+              copied
+                ? `当前视图无法自动新建会话，已复制分段 ${target.segmentId} 施工指令到剪贴板，请在新会话粘贴发送`
+                : sameProject
+                  ? '当前视图不支持直接新建会话，请在对话侧栏中使用'
+                  : '当前面板已切换到其他工程，请先切到该工程会话后再一键开启专属会话',
             );
           }
         }
@@ -1836,6 +1912,7 @@ export default function App() {
       sessionContext,
       app,
       canMessage,
+      copyTextToClipboard,
       previewBridge,
       callServerTool,
       handleOpenSessionManager,
@@ -1952,11 +2029,12 @@ export default function App() {
 
     return (
       <DocsHubView
-        docs={workspace.docsHub.items}
+        docsHub={workspace.docsHub}
         steps={workspace.steps}
         roadmap={workspace.roadmap}
         selectedDocPath={currentDocEntry?.relPath || null}
         onOpenDoc={handleOpenDoc}
+        onJumpToStep={(sid) => handleSelectStep(sid, undefined, 'overview')}
       />
     );
   };
@@ -2069,7 +2147,7 @@ export default function App() {
               }}
             >
               <IconBook size={13} />
-              <span>设计调研</span>
+              <span>笔记</span>
             </button>
 
             <button
@@ -2234,6 +2312,7 @@ export default function App() {
                 onOpenNativeFileUri={handleOpenNativeFileUri}
                 onAttachContext={handleAttachContext}
                 onSendMessage={handleSendMessage}
+                onCopyText={copyTextToClipboard}
                 onSaveGitPrefs={handleSaveGitPrefs}
                 onToast={showToast}
               />
@@ -2262,6 +2341,7 @@ export default function App() {
                   onOpenNativeFile={handleOpenNativeFile}
                   onAttachContext={handleAttachContext}
                   onSendMessage={handleSendMessage}
+                  onCopyText={copyTextToClipboard}
                 />
               ) : (
                 <StepDetailView
@@ -2277,14 +2357,20 @@ export default function App() {
                   showBackButton={false}
                   sessionContext={sessionContext}
                   launchingSegmentId={launchingSegmentId}
+                  launchingStepId={launchingStepId}
                   pinningConvId={pinningConvId}
                   canMessage={canMessage}
                   canAttach={canAttach}
                   canLaunchSession={canLaunchSession}
                   onBack={() => setSelectedStepId(null)}
                   onOpenDoc={handleOpenDoc}
+                  onReadDoc={handleReadWorkspaceDoc}
+                  onLoadLocalAsset={handleLoadLocalAsset}
+                  onOpenExternalUrl={handleOpenExternalUrl}
                   onOpenNativeFile={handleOpenNativeFile}
                   onAttachContext={handleAttachContext}
+                  onSendMessage={handleSendMessage}
+                  onCopyText={copyTextToClipboard}
                   onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
                   onOpenSessionManager={handleOpenSessionManager}
                   onSendSegmentToCurrent={handleSendSegmentToCurrent}
@@ -2318,6 +2404,7 @@ export default function App() {
             onOpenNativeFile={handleOpenNativeFile}
             onAttachContext={handleAttachContext}
             onSendMessage={handleSendMessage}
+            onCopyText={copyTextToClipboard}
           />
         ) : showNarrowStep ? (
           <StepDetailView
@@ -2333,6 +2420,7 @@ export default function App() {
             showBackButton={true}
             sessionContext={sessionContext}
             launchingSegmentId={launchingSegmentId}
+            launchingStepId={launchingStepId}
             pinningConvId={pinningConvId}
             canMessage={canMessage}
             canAttach={canAttach}
@@ -2342,8 +2430,13 @@ export default function App() {
               setFocusSegmentId(null);
             }}
             onOpenDoc={handleOpenDoc}
+            onReadDoc={handleReadWorkspaceDoc}
+            onLoadLocalAsset={handleLoadLocalAsset}
+            onOpenExternalUrl={handleOpenExternalUrl}
             onOpenNativeFile={handleOpenNativeFile}
             onAttachContext={handleAttachContext}
+            onSendMessage={handleSendMessage}
+            onCopyText={copyTextToClipboard}
             onLaunchSegmentSession={(target) => handleLaunchSegmentSession(target)}
             onOpenSessionManager={handleOpenSessionManager}
             onSendSegmentToCurrent={handleSendSegmentToCurrent}

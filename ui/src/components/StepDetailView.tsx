@@ -10,6 +10,7 @@ import {
 import type { GitNavigationTarget } from '../git/gitTypes';
 import type {
   DocCategory,
+  DocReadResult,
   DocRef,
   SegmentCloseoutTarget,
   SegmentDetail,
@@ -21,6 +22,7 @@ import type {
   StepDetail,
   StepLaunchTarget,
 } from '../types';
+import { DocReader } from './DocReader';
 import {
   IconArrowLeft,
   IconAttach,
@@ -53,14 +55,20 @@ interface StepDetailViewProps {
   showBackButton: boolean;
   sessionContext: SessionContextPayload | null;
   launchingSegmentId: string | null;
+  launchingStepId?: number | null;
   pinningConvId?: string | null;
   canMessage: boolean;
   canAttach: boolean;
   canLaunchSession: boolean;
   onBack: () => void;
   onOpenDoc: (relPath: string, title?: string) => void;
+  onReadDoc: (relPath: string) => Promise<DocReadResult>;
+  onLoadLocalAsset: (baseRelPath: string, assetHref: string) => Promise<string | null>;
+  onOpenExternalUrl: (url: string) => void;
   onOpenNativeFile: (relPath: string) => void;
   onAttachContext: (label: string, text: string) => void;
+  onSendMessage: (text: string) => void;
+  onCopyText?: (text: string) => Promise<boolean>;
   onLaunchSegmentSession: (target: SegmentLaunchTarget) => void;
   onOpenSessionManager: (target: SegmentLaunchTarget) => void;
   onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
@@ -77,8 +85,9 @@ interface StepDetailViewProps {
 const DOC_GROUP_META: Array<{ key: DocCategory; label: string; badge: string }> = [
   { key: 'plan', label: '施工计划与拆解', badge: '计划' },
   { key: 'research', label: '技术调研与诊断审计', badge: '调研' },
-  { key: 'design', label: '架构设计与流程导读', badge: '设计' },
-  { key: 'report', label: '验收复核与压测报告', badge: '验收' },
+  { key: 'guide', label: '流程与功能导读', badge: '导读' },
+  { key: 'design', label: '原理与架构说明', badge: '原理' },
+  { key: 'report', label: '验收复核与压测报告', badge: '复盘' },
 ];
 
 function stripCommitScopePrefix(subject: string): string {
@@ -98,14 +107,20 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   showBackButton,
   sessionContext,
   launchingSegmentId,
+  launchingStepId = null,
   pinningConvId = null,
   canMessage,
   canAttach,
   canLaunchSession,
   onBack,
   onOpenDoc,
+  onReadDoc,
+  onLoadLocalAsset,
+  onOpenExternalUrl,
   onOpenNativeFile,
   onAttachContext,
+  onSendMessage,
+  onCopyText,
   onLaunchSegmentSession,
   onOpenSessionManager,
   onSendSegmentToCurrent,
@@ -127,6 +142,10 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   const [expandedBranchCommitKeys, setExpandedBranchCommitKeys] = useState<Record<string, boolean>>({});
   const [proseMode, setProseMode] = useState<'plan' | 'result'>('plan');
   const [proseExpanded, setProseExpanded] = useState<boolean>(false);
+  const [readmeDoc, setReadmeDoc] = useState<DocReadResult | null>(null);
+  const [readmeLoading, setReadmeLoading] = useState<boolean>(false);
+  const [readmeError, setReadmeError] = useState<string>('');
+  const readmeCacheRef = useRef<Map<string, DocReadResult>>(new Map());
   const focusedRef = useRef<HTMLDivElement>(null);
   const focusedTaskRef = useRef<HTMLDivElement>(null);
   const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
@@ -137,7 +156,44 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
     setExpandedStepCommits(false);
     setExpandedTaskCommits({});
     setExpandedBranchCommitKeys({});
-  }, [step?.id]);
+    setReadmeError('');
+    if (step?.readmePath) {
+      setReadmeDoc(readmeCacheRef.current.get(step.readmePath) || null);
+    } else {
+      setReadmeDoc(null);
+    }
+  }, [step?.id, step?.readmePath]);
+
+  useEffect(() => {
+    if (subTab !== 'readme' || !step?.readmePath) return;
+    const relPath = step.readmePath;
+    const cached = readmeCacheRef.current.get(relPath) || null;
+    if (cached) {
+      setReadmeDoc(cached);
+    }
+    let cancelled = false;
+    if (!cached) {
+      setReadmeLoading(true);
+      setReadmeError('');
+    }
+    onReadDoc(relPath)
+      .then((res) => {
+        if (cancelled) return;
+        readmeCacheRef.current.set(relPath, res);
+        setReadmeDoc(res);
+        setReadmeError('');
+      })
+      .catch((err) => {
+        if (cancelled || cached) return;
+        setReadmeError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setReadmeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [subTab, step?.readmePath, step, onReadDoc]);
 
   const toggleTaskCommit = (taskKey: string) => {
     setExpandedTaskCommits((prev) => ({ ...prev, [taskKey]: !prev[taskKey] }));
@@ -245,7 +301,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   if (!step) {
     return (
       <div className="detail-empty">
-        <p>在左侧选择一个开发步骤以查看分段详情、设计与调研文档。</p>
+        <p>在左侧选择一个开发步骤以查看分段详情、施工计划与关联笔记。</p>
       </div>
     );
   }
@@ -1222,21 +1278,45 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
             className={`subtab-btn ${subTab === 'docs' ? 'is-active' : ''}`}
             onClick={() => setSubTab('docs')}
           >
-            设计与调研 <span className="pill-num mono">{step.docs.length}</span>
+            计划与笔记 <span className="pill-num mono">{step.docs.length}</span>
           </button>
-          <button
-            type="button"
-            className={`subtab-btn ${subTab === 'readme' ? 'is-active' : ''}`}
-            onClick={() => {
-              if (step.readmePath) onOpenDoc(step.readmePath, `步骤 ${step.id} README`);
-            }}
-          >
-            完整 README
-          </button>
+          {step.readmePath && (
+            <button
+              type="button"
+              className={`subtab-btn ${subTab === 'readme' ? 'is-active' : ''}`}
+              onClick={() => setSubTab('readme')}
+            >
+              完整 README
+            </button>
+          )}
         </div>
       </div>
 
       {/* Sub-tab body */}
+      {subTab === 'readme' ? (
+        <div className="step-readme-pane">
+          <DocReader
+            doc={readmeDoc}
+            titleOverride={`步骤 ${step.id} README`}
+            loading={readmeLoading}
+            error={readmeError}
+            embedded={true}
+            canGoBack={false}
+            canMessage={canMessage}
+            canAttach={canAttach}
+            showCloseButton={false}
+            onGoBack={() => setSubTab('overview')}
+            onClose={() => setSubTab('overview')}
+            onNavigateRelativeDoc={(rel) => onOpenDoc(rel)}
+            onLoadLocalAsset={onLoadLocalAsset}
+            onOpenExternalUrl={onOpenExternalUrl}
+            onOpenNativeFile={onOpenNativeFile}
+            onAttachContext={onAttachContext}
+            onSendMessage={onSendMessage}
+            onCopyText={onCopyText}
+          />
+        </div>
+      ) : (
       <div className="view-scroll detail-scroll">
         {subTab === 'overview' && (
           <>
@@ -1626,7 +1706,12 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                     <button
                       type="button"
                       className="step-start-btn"
-                      title={`发送 /step-work ${step.id}：从 main 分叉出 ${step.git?.branchName || buildDefaultStepBranch(step.id)} 并按顺序推进未完成分段`}
+                      disabled={launchingStepId === step.id}
+                      title={
+                        canLaunchSession
+                          ? `自动发起新会话执行 /step-work ${step.id}（从 main 分叉出 ${step.git?.branchName || buildDefaultStepBranch(step.id)} 并按顺序推进未完成分段；若不支持则复制到剪贴板）`
+                          : `复制 /step-work ${step.id} 启动指令到剪贴板（从 main 分叉出 ${step.git?.branchName || buildDefaultStepBranch(step.id)} 并按顺序推进未完成分段）`
+                      }
                       onClick={() =>
                         onStartStep({
                           stepId: step.id,
@@ -1647,7 +1732,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                       }
                     >
                       <IconPlay size={10} />
-                      <span>启动整步</span>
+                      <span>{launchingStepId === step.id ? '启动中…' : '启动整步'}</span>
                     </button>
                   )}
                 </div>
@@ -1692,7 +1777,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
         {subTab === 'docs' && (
           <div className="docs-group-stack">
             {docsByGroup.length === 0 ? (
-              <div className="empty-box">本步骤暂无登记的设计或调研文档</div>
+              <div className="empty-box">本步骤暂无登记的计划或关联笔记</div>
             ) : (
               docsByGroup.map((grp) => (
                 <section key={grp.key} className="doc-group-section">
@@ -1728,6 +1813,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

@@ -7,7 +7,9 @@ export type SegmentStatus =
   | 'partial'
   | 'deferred'
   | 'promoted';
-export type DocCategory = 'plan' | 'design' | 'research' | 'report' | 'log' | 'note';
+export type DocCategory = 'plan' | 'design' | 'guide' | 'research' | 'report' | 'log' | 'note';
+export type NoteCategory = 'research' | 'design' | 'guide' | 'report';
+export type NoteScope = 'notes' | 'project' | 'step' | 'segment' | 'registry';
 export type FixStatus = 'open' | 'in_progress' | 'partial' | 'closed';
 export type ExtensionStatus =
   | 'backlog'
@@ -308,13 +310,32 @@ export interface UiPrefs {
 }
 
 export interface DocRef {
-  id: string;
+  id?: string;
   title: string;
   path: string;
   category: DocCategory;
   stepIds: number[];
   segmentId: string | null;
-  scope: 'step' | 'segment' | 'notes' | 'registry';
+  scope: NoteScope;
+  topic?: string;
+  subtopic?: string;
+  primaryStepId?: number | null;
+}
+
+export interface NoteTopicMeta {
+  id: string;
+  name: string;
+  section: 'notes' | 'project';
+  description?: string;
+  indexDoc?: string | null;
+  order: number;
+}
+
+export interface NotesHubData {
+  items: DocRef[];
+  notesIndexDoc?: string | null;
+  notesRootRel?: string | null;
+  topics?: NoteTopicMeta[];
 }
 
 export interface SegmentSummary {
@@ -384,6 +405,7 @@ export interface StepOverview {
   docCounts: {
     plan: number;
     design: number;
+    guide?: number;
     research: number;
     report: number;
     total: number;
@@ -446,6 +468,7 @@ export interface GlobalStats {
   totalExtensions: number;
   totalDesignDocs: number;
   totalResearchDocs: number;
+  totalNotes?: number;
   nextFocus: NextFocusInfo | null;
 }
 
@@ -570,9 +593,7 @@ export interface StepsWorkspaceData {
   steps: StepOverview[];
   fixes: FixesLedger | null;
   extensions: ExtensionsLedger | null;
-  docsHub: {
-    items: DocRef[];
-  };
+  docsHub: NotesHubData;
 }
 
 export interface InitialPayload {

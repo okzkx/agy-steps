@@ -15,6 +15,7 @@ interface DocReaderProps {
   titleOverride?: string;
   loading: boolean;
   error: string;
+  embedded?: boolean;
   canGoBack: boolean;
   canMessage: boolean;
   canAttach: boolean;
@@ -27,6 +28,7 @@ interface DocReaderProps {
   onOpenNativeFile: (relPath: string) => void;
   onAttachContext: (label: string, text: string) => void;
   onSendMessage: (text: string) => void;
+  onCopyText?: (text: string) => Promise<boolean>;
 }
 
 export const DocReader: React.FC<DocReaderProps> = ({
@@ -34,6 +36,7 @@ export const DocReader: React.FC<DocReaderProps> = ({
   titleOverride,
   loading,
   error,
+  embedded = false,
   canGoBack,
   canMessage,
   canAttach,
@@ -46,6 +49,7 @@ export const DocReader: React.FC<DocReaderProps> = ({
   onOpenNativeFile,
   onAttachContext,
   onSendMessage,
+  onCopyText,
 }) => {
   const [mode, setMode] = useState<'preview' | 'source'>('preview');
   const [showToc, setShowToc] = useState(false);
@@ -95,8 +99,14 @@ export const DocReader: React.FC<DocReaderProps> = ({
     if (copyBtn) {
       const idx = Number(copyBtn.getAttribute('data-copy-idx'));
       const code = rendered.codeBlocks[idx];
-      if (typeof code === 'string' && navigator.clipboard) {
-        navigator.clipboard.writeText(code).then(() => {
+      if (typeof code === 'string') {
+        const doCopy = onCopyText
+          ? onCopyText(code)
+          : navigator.clipboard
+            ? navigator.clipboard.writeText(code).then(() => true, () => false)
+            : Promise.resolve(false);
+        void doCopy.then((ok) => {
+          if (!ok) return;
           copyBtn.textContent = '已复制';
           setTimeout(() => {
             copyBtn.textContent = '复制';
@@ -152,9 +162,11 @@ export const DocReader: React.FC<DocReaderProps> = ({
   if (error) {
     return (
       <div className="detail-error">
-        <button type="button" className="btn-subtle-sm" onClick={canGoBack ? onGoBack : onClose}>
-          <IconArrowLeft size={13} /> 返回
-        </button>
+        {!embedded && (
+          <button type="button" className="btn-subtle-sm" onClick={canGoBack ? onGoBack : onClose}>
+            <IconArrowLeft size={13} /> 返回
+          </button>
+        )}
         <p>{error}</p>
       </div>
     );
@@ -165,19 +177,21 @@ export const DocReader: React.FC<DocReaderProps> = ({
   const displayTitle = titleOverride || doc.name.replace(/\.md$/i, '');
 
   return (
-    <div className="doc-reader">
+    <div className={`doc-reader ${embedded ? 'is-embedded' : ''}`}>
       {/* Reader Header */}
-      <div className="reader-header">
+      <div className={`reader-header ${embedded ? 'is-embedded' : ''}`}>
         <div className="reader-left">
-          {canGoBack && (
+          {!embedded && canGoBack && (
             <button type="button" className="icon-btn" onClick={onGoBack} title="返回上一视图">
               <IconArrowLeft size={15} />
             </button>
           )}
           <div className="reader-title-wrap">
-            <div className="reader-title" title={displayTitle}>
-              {displayTitle}
-            </div>
+            {!embedded && (
+              <div className="reader-title" title={displayTitle}>
+                {displayTitle}
+              </div>
+            )}
             <div className="reader-path mono" title={doc.relPath}>
               {doc.relPath}
             </div>
@@ -255,7 +269,7 @@ export const DocReader: React.FC<DocReaderProps> = ({
             <IconExternal size={14} />
           </button>
 
-          {showCloseButton && (
+          {!embedded && showCloseButton && (
             <button type="button" className="icon-btn" onClick={onClose} title="关闭阅读器">
               <IconClose size={14} />
             </button>

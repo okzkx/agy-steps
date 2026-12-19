@@ -60,6 +60,7 @@ interface GitWorkbenchProps {
   onOpenNativeFileUri: (fileUri: string) => void;
   onAttachContext: (label: string, text: string) => Promise<void>;
   onSendMessage: (text: string) => Promise<void>;
+  onCopyText?: (text: string) => Promise<boolean>;
   onSaveGitPrefs: (patch: Partial<UiPrefs>) => void;
   onToast: (msg: string) => void;
 }
@@ -114,6 +115,7 @@ export const GitWorkbench: React.FC<GitWorkbenchProps> = ({
   onOpenNativeFileUri,
   onAttachContext,
   onSendMessage,
+  onCopyText,
   onSaveGitPrefs,
   onToast,
 }) => {
@@ -1170,10 +1172,15 @@ export const GitWorkbench: React.FC<GitWorkbenchProps> = ({
       return;
     }
 
-    try {
-      await navigator.clipboard.writeText(cmd);
+    const copied = onCopyText
+      ? await onCopyText(cmd)
+      : await navigator.clipboard
+          ?.writeText(cmd)
+          .then(() => true)
+          .catch(() => false);
+    if (copied) {
       onToast(`已复制 ${cmd}，可粘贴到对话框执行`);
-    } catch {
+    } else {
       onToast(`请在对话中发送 ${cmd}`);
     }
   }, [
@@ -1181,6 +1188,7 @@ export const GitWorkbench: React.FC<GitWorkbenchProps> = ({
     autoPush,
     callServerTool,
     canSendMessage,
+    onCopyText,
     onSendMessage,
     onToast,
     overview?.branch,

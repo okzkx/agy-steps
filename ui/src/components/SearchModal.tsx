@@ -115,13 +115,21 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
     if (q) {
       for (const d of workspace.docsHub.items) {
-        const dhay = `${d.title} ${d.path}`.toLowerCase();
+        const dhay = `${d.title} ${d.topic || ''} ${d.subtopic || ''} ${d.path}`.toLowerCase();
         if (dhay.includes(q)) {
+          const badge =
+            d.category === 'research'
+              ? '调研'
+              : d.category === 'guide'
+                ? '导读'
+                : d.category === 'report'
+                  ? '复盘'
+                  : '原理';
           out.push({
             kind: 'doc',
-            badge: d.category === 'research' ? '调研' : d.category === 'plan' ? '计划' : '文档',
+            badge,
             title: d.title,
-            subtitle: d.path,
+            subtitle: d.topic ? `${d.topic} · ${d.path}` : d.path,
             onSelect: () => {
               onOpenDoc(d.path, d.title);
               onClose();
@@ -149,7 +157,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             ref={inputRef}
             type="text"
             className="search-modal-input"
-            placeholder="搜索步骤、分段 (如 13.12)、缺陷 (如 F22)、拓展 (#12) 或调研文档..."
+            placeholder="搜索步骤、分段 (如 13.12)、缺陷 (如 F22)、拓展 (#12) 或笔记..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
