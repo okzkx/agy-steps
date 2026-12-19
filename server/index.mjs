@@ -25,7 +25,28 @@ import {
   scanSubfolders,
 } from './steps-engine.mjs';
 import { StepsMonitor } from './steps-monitor.mjs';
-import { GitTracker } from './git-tracker.mjs';
+import { GitTracker, resolveCommitStepContext } from './git-tracker.mjs';
+import {
+  checkoutBranch,
+  createCommit,
+  discardFiles,
+  executeMergeChain,
+  getCommitDetail,
+  getCommitFileDiff,
+  getCommitHistory,
+  getRepoOverview,
+  getWorkingDiff,
+  getWorkingStatus,
+  previewMergeChain,
+  pushBranch,
+  resolveRepoRoot,
+  runGit,
+  stageFiles,
+  stashAction,
+  unstageFiles,
+} from './git-engine.mjs';
+import { AutoCommitRunner } from './auto-commit-runner.mjs';
+import { RepoMonitor } from './repo-monitor.mjs';
 import {
   ConversationServiceClient,
   SegmentSessionStore,
@@ -55,6 +76,33 @@ const sessionStore = new SegmentSessionStore(resolvedDataDir);
 const convClient = new ConversationServiceClient();
 const gitTracker = new GitTracker();
 const stepsMonitor = new StepsMonitor();
+const repoMonitor = new RepoMonitor();
+const autoCommitRunner = new AutoCommitRunner({
+  onJobFinished: async (repoPath, rec) => {
+    repoMonitor.invalidate(repoPath);
+    gitTracker.invalidate(repoPath);
+    let commitsCreated = 0;
+    let remainingDirty = null;
+    try {
+      const countArgs = rec.beforeHead
+        ? ['rev-list', '--count', `${rec.beforeHead}..HEAD`]
+        : ['rev-list', '--count', 'HEAD'];
+      const countRes = await runGit(repoPath, countArgs, { allowExitCodes: [0, 128] });
+      if (countRes.code === 0) {
+        commitsCreated = Number.parseInt(countRes.stdout.trim(), 10) || 0;
+      }
+    } catch {
+      // Non-fatal
+    }
+    try {
+      const st = await getWorkingStatus(repoPath);
+      remainingDirty = st.counts.total;
+    } catch {
+      // Non-fatal
+    }
+    return { commitsCreated, remainingDirty };
+  },
+});
 const transcriptInferenceCache = new Map();
 const convProjectIdCache = new Map();
 const workspaceSegmentsCache = new Map();
@@ -69,10 +117,13 @@ function cacheWorkspaceSegments(rootPath, stepsSignature, wsData) {
     steps: (wsData.steps || []).map((s) => ({
       id: s.id,
       title: s.title,
+      status: s.status || '',
+      statusLabel: s.statusLabel || '',
       segments: (s.segments || []).map((g) => ({
         id: g.id,
         title: g.title,
         status: g.status,
+        statusLabel: g.statusLabel || '',
         taskCount:
           typeof g.taskCount === 'number'
             ? g.taskCount
@@ -738,9 +789,9 @@ registerAppTool(
         .optional()
         .describe('Local workspace directory path (defaults to active Antigravity workspace).'),
       tab: z
-        .enum(['roadmap', 'fixes', 'extensions', 'docs'])
+        .enum(['roadmap', 'fixes', 'extensions', 'docs', 'git'])
         .optional()
-        .describe('Initial view tab: roadmap, fixes, extensions, or docs.'),
+        .describe('Initial view tab: roadmap, fixes, extensions, docs, or git.'),
       stepId: z
         .number()
         .int()
@@ -758,6 +809,18 @@ registerAppTool(
         .enum(['all', 'in_progress', 'planned', 'completed'])
         .optional()
         .describe('Optional initial status filter on the roadmap tab.'),
+      commit: z
+        .string()
+        .optional()
+        .describe('Optional Git commit hash to inspect immediately in the Git tab.'),
+      gitSubTab: z
+        .enum(['changes', 'history'])
+        .optional()
+        .describe('Optional initial sub-tab inside the Git tab: changes or history.'),
+      filePath: z
+        .string()
+        .optional()
+        .describe('Optional repository-relative file path to select in the Git tab.'),
     }),
     _meta: {
       ui: {
@@ -785,12 +848,23 @@ registerAppTool(
         }),
         gitTracker.resolveWorkspaceGitContext(activeRoot, data, { forceRefresh: true }),
       ]);
+      if (gitContext?.isGitRepo && gitContext.repoRoot) {
+        const repoState = await repoMonitor.inspect(gitContext.repoRoot, { forceCheck: false }).catch(() => null);
+        if (repoState && typeof repoState.dirtyCount === 'number') {
+          gitContext.workingDirtyCount = repoState.dirtyCount;
+        }
+      }
 
       const boundSessionCount = Object.keys(sessionContext.sessionsBySegment || {}).length;
       const activeGitBranchSeg = gitContext?.isGitRepo
         ? Object.values(gitContext.segmentsById || {}).find((g) => g.awaitingMerge && g.isCurrent) ||
           Object.values(gitContext.segmentsById || {}).find((g) => g.awaitingMerge) ||
           Object.values(gitContext.segmentsById || {}).find((g) => g.isCurrent)
+        : null;
+      const activeGitBranchStep = gitContext?.isGitRepo
+        ? Object.values(gitContext.stepsById || {}).find((g) => g.awaitingMerge && g.isCurrent) ||
+          Object.values(gitContext.stepsById || {}).find((g) => g.awaitingMerge) ||
+          Object.values(gitContext.stepsById || {}).find((g) => g.isCurrent)
         : null;
       const summary = data.found
         ? [
@@ -800,8 +874,10 @@ registerAppTool(
               ? `下一推进段：${data.stats.nextFocus.segmentId} ${data.stats.nextFocus.segmentTitle}`
               : '',
             activeGitBranchSeg
-              ? `关联未合入分支：${activeGitBranchSeg.branchName}（分段 ${activeGitBranchSeg.segmentId}${activeGitBranchSeg.aheadCount > 0 ? `，领先 ${gitContext.baseBranch || '主干'} ${activeGitBranchSeg.aheadCount} 笔提交，待 /merge-chain` : ''}）`
-              : '',
+              ? `关联未合入中步骤分支：${activeGitBranchSeg.branchName}（分段 ${activeGitBranchSeg.segmentId}${activeGitBranchSeg.aheadCount > 0 ? `，领先 ${activeGitBranchSeg.mergeTarget || gitContext.baseBranch || '主干'} ${activeGitBranchSeg.aheadCount} 笔提交，待 /step-finish ${activeGitBranchSeg.segmentId}` : ''}）`
+              : activeGitBranchStep
+                ? `关联大步骤分支：${activeGitBranchStep.branchName}（步骤 ${activeGitBranchStep.stepId}${activeGitBranchStep.aheadCount > 0 ? `，领先 ${gitContext.baseBranch || 'main'} ${activeGitBranchStep.aheadCount} 笔提交，待 /step-finish ${activeGitBranchStep.stepId}` : ''}）`
+                : '',
             boundSessionCount > 0 ? `已关联施工会话：${boundSessionCount} 个分段` : '',
             `待修复清单：${data.stats.openFixes} 项未修复（${data.stats.partialFixes} 部分闭环，${data.stats.closedFixes} 已关闭）`,
             `外置拓展需求：${data.stats.totalExtensions} 项 ｜ 设计与调研文档：${data.docsHub.items.length} 篇`,
@@ -821,11 +897,14 @@ registerAppTool(
           uiPrefs: state.uiPrefs,
           scanRoots: state.scanRoots,
           suggestedScanDir: path.dirname(activeRoot),
-          initialTab: args?.tab || 'roadmap',
+          initialTab: args?.commit ? 'git' : args?.tab || 'roadmap',
           initialStepId: args?.stepId ?? null,
           initialSegmentId: args?.segmentId || null,
           initialDocPath: args?.docPath || null,
           initialFilter: args?.filter || 'all',
+          initialCommit: args?.commit || null,
+          initialGitSubTab: args?.gitSubTab || null,
+          initialFilePath: args?.filePath || null,
           workspace: data,
         },
         summary,
@@ -900,6 +979,18 @@ server.registerTool(
           ]);
           sessionContext = resolved.sessionContext;
           gitContext = resolvedGit;
+        } else {
+          gitContext = await gitTracker.resolveWorkspaceGitContext(targetRoot, null, {
+            forceRefresh: Boolean(forceCheck),
+          });
+        }
+        if (gitContext?.isGitRepo && gitContext.repoRoot) {
+          const repoState = await repoMonitor
+            .inspect(gitContext.repoRoot, { forceCheck: Boolean(forceCheck) })
+            .catch(() => null);
+          if (repoState && typeof repoState.dirtyCount === 'number') {
+            gitContext.workingDirtyCount = repoState.dirtyCount;
+          }
         }
       }
 
@@ -943,6 +1034,14 @@ server.registerTool(
           forceRefresh: !isLight,
         }),
       ]);
+      if (gitContext?.isGitRepo && gitContext.repoRoot) {
+        const repoState = await repoMonitor
+          .inspect(gitContext.repoRoot, { forceCheck: !isLight })
+          .catch(() => null);
+        if (repoState && typeof repoState.dirtyCount === 'number') {
+          gitContext.workingDirtyCount = repoState.dirtyCount;
+        }
+      }
 
       return appResult({
         activeRoot,
@@ -1081,6 +1180,9 @@ server.registerTool(
     description: 'Persist UI preferences across reloads.',
     inputSchema: z.object({
       layoutMode: z.enum(['auto', 'tabs', 'split']).optional(),
+      gitDiffMode: z.enum(['unified', 'split']).optional(),
+      gitIgnoreWhitespace: z.boolean().optional(),
+      gitAutoPush: z.boolean().optional(),
     }),
     _meta: APP_ONLY_META,
   },
@@ -1272,6 +1374,7 @@ server.registerTool(
       readmePath: z.string().nullable().optional(),
       summary: z.string().optional(),
       branchName: z.string().optional(),
+      stepBranchName: z.string().optional(),
       tasks: z
         .array(
           z.object({
@@ -1317,6 +1420,7 @@ server.registerTool(
           readmePath: args.readmePath || null,
           summary: args.summary || '',
           branchName: args.branchName || '',
+          stepBranchName: args.stepBranchName || '',
           tasks: args.tasks || [],
         });
 
@@ -1419,9 +1523,576 @@ server.registerTool(
   },
 );
 
+// ---------------------------------------------------------------------------
+// Embedded Git Workbench App-Only Tools (mirrors agy-git + Steps link context)
+// ---------------------------------------------------------------------------
+
+server.registerTool(
+  'steps_git_load',
+  {
+    description:
+      'Load full Git workbench bundle (overview, working status, commit history, live state, auto-commit availability) for the active workspace.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      ref: z.string().optional(),
+      allBranches: z.boolean().optional(),
+      search: z.string().optional(),
+      filePath: z.string().optional(),
+      historyLimit: z.number().int().min(10).max(200).optional(),
+      watchFilePath: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, ref, allBranches, search, filePath, historyLimit, watchFilePath }) => {
+    try {
+      const repoRoot = await resolveRepoRoot(rootPath);
+      const autoCommitAvailable = await autoCommitRunner.isAvailable();
+      if (!repoRoot) {
+        return appResult({
+          isGitRepo: false,
+          repoRoot: null,
+          overview: null,
+          status: null,
+          history: { commits: [], hasMore: false, skip: 0 },
+          repoState: null,
+          autoCommitAvailable,
+          autoCommitJob: null,
+        });
+      }
+
+      const [overview, status, history, repoState] = await Promise.all([
+        getRepoOverview(repoRoot),
+        getWorkingStatus(repoRoot),
+        getCommitHistory(repoRoot, {
+          limit: historyLimit || 60,
+          ref: ref || undefined,
+          allBranches: allBranches ?? !ref,
+          search: search || undefined,
+          filePath: filePath || undefined,
+          skip: 0,
+        }),
+        repoMonitor.inspect(repoRoot, {
+          forceCheck: true,
+          watchFilePath: watchFilePath || '',
+        }),
+      ]);
+
+      return appResult({
+        isGitRepo: true,
+        repoRoot,
+        overview,
+        status,
+        history,
+        repoState,
+        autoCommitAvailable,
+        autoCommitJob: autoCommitRunner.getJob(repoRoot),
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_poll',
+  {
+    description: 'Lightweight live-change probe for the embedded Git workbench.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      watchFilePath: z.string().optional(),
+      forceCheck: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, watchFilePath, forceCheck }) => {
+    try {
+      const repoRoot = await resolveRepoRoot(rootPath);
+      if (!repoRoot) {
+        return appResult({ isGitRepo: false, repoRoot: null, repoState: null, autoCommitJob: null });
+      }
+      const repoState = await repoMonitor.inspect(repoRoot, {
+        forceCheck: Boolean(forceCheck),
+        watchFilePath: watchFilePath || '',
+      });
+      return appResult({
+        isGitRepo: true,
+        repoRoot,
+        repoState,
+        autoCommitJob: autoCommitRunner.getJob(repoRoot),
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_working_status',
+  {
+    description: 'Refresh repository overview and working-tree status.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      includeOverview: z.boolean().optional(),
+      watchFilePath: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, includeOverview = true, watchFilePath }) => {
+    try {
+      const repoRoot = (await resolveRepoRoot(rootPath)) || rootPath;
+      const [overview, status, repoState] = await Promise.all([
+        includeOverview ? getRepoOverview(repoRoot) : Promise.resolve(undefined),
+        getWorkingStatus(repoRoot),
+        repoMonitor.inspect(repoRoot, {
+          forceCheck: true,
+          watchFilePath: watchFilePath || '',
+        }),
+      ]);
+      return appResult({
+        ...(overview ? { overview } : {}),
+        status,
+        repoState,
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_working_diff',
+  {
+    description: 'Fetch parsed line-by-line diff for a local changed or untracked file.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      filePath: z.string(),
+      staged: z.boolean().optional(),
+      untracked: z.boolean().optional(),
+      origPath: z.string().optional(),
+      ignoreWhitespace: z.boolean().optional(),
+      contextLines: z.number().int().min(0).max(50).optional(),
+      maxBytes: z.number().int().min(0).max(4 * 1024 * 1024).optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const diff = await getWorkingDiff(args.rootPath, args.filePath, args);
+      return appResult(diff);
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_history',
+  {
+    description: 'Fetch paginated commit history with optional ref, search, author, or file filter.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      ref: z.string().optional(),
+      allBranches: z.boolean().optional(),
+      search: z.string().optional(),
+      author: z.string().optional(),
+      filePath: z.string().optional(),
+      limit: z.number().int().min(1).max(300).optional(),
+      skip: z.number().int().min(0).optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const history = await getCommitHistory(args.rootPath, args);
+      return appResult(history);
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_commit_detail',
+  {
+    description: 'Fetch full metadata, changed file list, and linked Steps/Segment/Task context for a commit.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      hash: z.string(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, hash }) => {
+    try {
+      const detail = await getCommitDetail(rootPath, hash);
+      let stepLink = null;
+      try {
+        const wsData = await getLightweightWorkspaceForSessions(rootPath);
+        if (wsData?.found) {
+          stepLink = await resolveCommitStepContext(rootPath, detail.commit, wsData, loadStepDetail);
+        }
+      } catch {
+        // Non-fatal: commit detail still works without steps metadata
+      }
+      return appResult({ ...detail, stepLink });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_commit_file_diff',
+  {
+    description: 'Fetch parsed line-by-line diff for a single file within a commit.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      hash: z.string(),
+      filePath: z.string(),
+      origPath: z.string().optional(),
+      ignoreWhitespace: z.boolean().optional(),
+      contextLines: z.number().int().min(0).max(50).optional(),
+      maxBytes: z.number().int().min(0).max(4 * 1024 * 1024).optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const diff = await getCommitFileDiff(args.rootPath, args.hash, args.filePath, args);
+      return appResult(diff);
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_stage',
+  {
+    description: 'Stage selected files or all local changes.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      paths: z.array(z.string()).optional(),
+      all: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, paths, all }) => {
+    try {
+      const status = await stageFiles(rootPath, paths || [], Boolean(all));
+      const root = status.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      const repoState = await repoMonitor.inspect(root, { forceCheck: true });
+      return appResult({ status, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_unstage',
+  {
+    description: 'Unstage selected files or all staged changes.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      paths: z.array(z.string()).optional(),
+      all: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, paths, all }) => {
+    try {
+      const status = await unstageFiles(rootPath, paths || [], Boolean(all));
+      const root = status.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      const repoState = await repoMonitor.inspect(root, { forceCheck: true });
+      return appResult({ status, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_discard',
+  {
+    description: 'Discard working-tree changes or remove untracked files.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      paths: z.array(z.string()),
+      untracked: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, paths, untracked }) => {
+    try {
+      const status = await discardFiles(rootPath, paths, Boolean(untracked));
+      const root = status.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      const repoState = await repoMonitor.inspect(root, { forceCheck: true });
+      return appResult({ status, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_commit',
+  {
+    description: 'Create a commit from staged changes.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      message: z.string(),
+      amend: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, message, amend }) => {
+    try {
+      const res = await createCommit(rootPath, message, { amend: Boolean(amend) });
+      const root = res.overview?.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      gitTracker.invalidate(root);
+      const [history, repoState] = await Promise.all([
+        getCommitHistory(root, { limit: 60, allBranches: true }),
+        repoMonitor.inspect(root, { forceCheck: true }),
+      ]);
+      return appResult({ ...res, history, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_checkout',
+  {
+    description: 'Switch to a local Git branch.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      branch: z.string(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, branch }) => {
+    try {
+      const res = await checkoutBranch(rootPath, branch);
+      const root = res.overview?.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      gitTracker.invalidate(root);
+      const [history, repoState] = await Promise.all([
+        getCommitHistory(root, { limit: 60, allBranches: true }),
+        repoMonitor.inspect(root, { forceCheck: true }),
+      ]);
+      return appResult({ ...res, history, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_stash',
+  {
+    description: 'Manage Git stashes (push, pop, apply, drop).',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      action: z.enum(['push', 'pop', 'apply', 'drop']),
+      ref: z.string().optional(),
+      message: z.string().optional(),
+      includeUntracked: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, action, ref, message, includeUntracked }) => {
+    try {
+      const res = await stashAction(rootPath, action, { ref, message, includeUntracked });
+      const root = res.overview?.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      const repoState = await repoMonitor.inspect(root, { forceCheck: true });
+      return appResult({ ...res, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_push',
+  {
+    description: 'Push current local branch to its tracking upstream or default remote (non-force).',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      remote: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, remote }) => {
+    try {
+      const res = await pushBranch(rootPath, { remote });
+      const root = res.overview?.repoPath || rootPath;
+      repoMonitor.invalidate(root);
+      gitTracker.invalidate(root);
+      const [history, repoState] = await Promise.all([
+        getCommitHistory(root, { limit: 60, allBranches: true }),
+        repoMonitor.inspect(root, { forceCheck: true }),
+      ]);
+      return appResult({ ...res, history, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_merge_chain_preview',
+  {
+    description:
+      'Dry-run preflight for Merge Chain (MR-style partial or full branch merge) without modifying the repository.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      source: z.string().optional(),
+      target: z.string().optional(),
+      commit: z.string().optional(),
+      ff: z.boolean().optional(),
+      allowDiverged: z.boolean().optional(),
+      message: z.string().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const preview = await previewMergeChain(args.rootPath, args);
+      return appResult(preview);
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_merge_chain',
+  {
+    description:
+      'Execute Merge Chain: merge commits up to cutoff into target branch, handle source branch deletion/advance, and optionally push target.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      source: z.string().optional(),
+      target: z.string(),
+      commit: z.string().optional(),
+      message: z.string().optional(),
+      ff: z.boolean().optional(),
+      allowDiverged: z.boolean().optional(),
+      keepSource: z.boolean().optional(),
+      push: z.boolean().optional(),
+      deleteSource: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    try {
+      const res = await executeMergeChain(args.rootPath, args);
+      const root = res.overview?.repoPath || args.rootPath;
+      repoMonitor.invalidate(root);
+      gitTracker.invalidate(root);
+      const repoState = await repoMonitor.inspect(root, { forceCheck: true });
+      return appResult({ ...res, repoState });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_auto_commit_start',
+  {
+    description:
+      'Start a background headless AI auto-commit (/auto-commit split) job via local agy CLI for surfaces without host conversation messaging.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+      split: z.boolean().optional(),
+      push: z.boolean().optional(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath, split = true, push = false }) => {
+    try {
+      const root = await resolveRepoRoot(rootPath);
+      if (!root) {
+        return appError(new Error(`不是有效的 Git 仓库：${rootPath}`));
+      }
+      const [overview, status] = await Promise.all([
+        getRepoOverview(root),
+        getWorkingStatus(root),
+      ]);
+      if (status.counts.total === 0) {
+        return appError(new Error('当前工作区干净，暂无待提交变更'));
+      }
+      if (status.counts.conflicted > 0) {
+        return appError(new Error(`当前存在 ${status.counts.conflicted} 个未解决合并冲突，请先解决冲突后再自动提交`));
+      }
+      const job = await autoCommitRunner.start({
+        repoPath: root,
+        branch: overview.branch,
+        beforeHead: overview.headFullHash || overview.headHash || '',
+        split: Boolean(split),
+        push: Boolean(push),
+      });
+      return appResult({ job });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_auto_commit_status',
+  {
+    description: 'Check headless auto-commit availability and current job status for a repository.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath }) => {
+    try {
+      const root = (await resolveRepoRoot(rootPath)) || rootPath;
+      const available = await autoCommitRunner.isAvailable();
+      return appResult({
+        available,
+        job: autoCommitRunner.getJob(root),
+      });
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
+server.registerTool(
+  'steps_git_auto_commit_cancel',
+  {
+    description: 'Cancel a running background headless auto-commit job.',
+    inputSchema: z.object({
+      rootPath: z.string(),
+    }),
+    _meta: APP_ONLY_META,
+  },
+  async ({ rootPath }) => {
+    try {
+      const root = (await resolveRepoRoot(rootPath)) || rootPath;
+      return appResult(autoCommitRunner.cancel(root));
+    } catch (err) {
+      return appError(err);
+    }
+  },
+);
+
 const transport = new StdioServerTransport();
 const cleanup = () => {
   stepsMonitor.closeAll();
+  repoMonitor.closeAll();
+  autoCommitRunner.dispose();
 };
 process.once('exit', cleanup);
 process.once('SIGINT', cleanup);

@@ -75,6 +75,9 @@ export class StateStore {
           obj.uiPrefs?.layoutMode === 'tabs' || obj.uiPrefs?.layoutMode === 'split'
             ? obj.uiPrefs.layoutMode
             : 'auto',
+        gitDiffMode: obj.uiPrefs?.gitDiffMode === 'split' ? 'split' : 'unified',
+        gitIgnoreWhitespace: Boolean(obj.uiPrefs?.gitIgnoreWhitespace),
+        gitAutoPush: Boolean(obj.uiPrefs?.gitAutoPush),
       },
     };
   }

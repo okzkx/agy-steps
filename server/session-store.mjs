@@ -37,9 +37,14 @@ export function buildSegmentSessionTags(segmentId) {
   return id ? ['agy-steps', `seg:${id}`] : ['agy-steps'];
 }
 
+export function buildDefaultStepBranch(stepId) {
+  const id = stepId != null ? String(stepId).trim() : '';
+  return id ? `step/${id}` : '';
+}
+
 export function buildDefaultSegmentBranch(segmentId) {
   const id = String(segmentId || '').trim();
-  return id ? `goal/${id}` : '';
+  return id ? `step/${id}` : '';
 }
 
 export function buildConstructionPrompt({
@@ -51,18 +56,41 @@ export function buildConstructionPrompt({
   readmePath,
   summary,
   branchName,
+  stepBranchName,
   tasks,
 }) {
   const segId = String(segmentId || '').trim();
-  const branch = String(branchName || '').trim() || buildDefaultSegmentBranch(segId);
-  const headParts = ['/branch-execute'];
-  if (branch) headParts.push(`branch=${branch}`);
-  if (planDoc) headParts.push(planDoc);
+  const resolvedStepId =
+    stepId != null
+      ? stepId
+      : /^\d+\.\d+$/.test(segId)
+        ? parseInt(segId.split('.')[0], 10)
+        : null;
+  const defaultSegBranch = buildDefaultSegmentBranch(segId);
+  const segBranch = String(branchName || '').trim() || defaultSegBranch;
+  const stepBranch =
+    String(stepBranchName || '').trim() ||
+    (resolvedStepId != null ? buildDefaultStepBranch(resolvedStepId) : '');
 
-  const lines = [headParts.join(' ')];
+  const lines = [`/step-work ${segId}`];
   lines.push('');
-  const stepPart = stepTitle ? `步骤 ${stepId}：${stepTitle}` : `步骤 ${stepId}`;
-  lines.push(`中步骤（分段）：${segId} ${segmentTitle || ''}（${stepPart}）`.trim());
+  const stepPart =
+    resolvedStepId != null
+      ? stepTitle
+        ? `步骤 ${resolvedStepId}：${stepTitle}`
+        : `步骤 ${resolvedStepId}`
+      : '';
+  lines.push(
+    `中步骤（分段）：${segId} ${segmentTitle || ''}${stepPart ? `（${stepPart}）` : ''}`.trim(),
+  );
+  if (stepBranch) lines.push(`大步骤分支：${stepBranch}（从 main 分叉，若不存在则自动创建）`);
+  if (segBranch) {
+    lines.push(
+      segBranch !== defaultSegBranch
+        ? `中步骤分支：${segBranch}（接续已有分支）`
+        : `中步骤分支：${segBranch}（从 ${stepBranch || 'main'} 分叉，若已存在则直接接续）`,
+    );
+  }
   if (planDoc) lines.push(`施工计划：${planDoc}`);
   if (readmePath) lines.push(`段 README：${readmePath}`);
   if (summary) lines.push(`目标摘要：${summary}`);
@@ -75,7 +103,7 @@ export function buildConstructionPrompt({
 
   lines.push('');
   if (cleanTasks.length > 0) {
-    lines.push(`小步骤拆解（共 ${cleanTasks.length} 步，每小步 1:1 对应一笔独立验收后的提交）：`);
+    lines.push(`小步骤拆解（共 ${cleanTasks.length} 步，每小步 1:1 对应一笔直接提交）：`);
     for (const t of cleanTasks) {
       lines.push(t.plan ? `- ${t.id}：${t.plan}` : `- ${t.id}`);
     }
@@ -84,18 +112,66 @@ export function buildConstructionPrompt({
 
   lines.push('执行与提交规范：');
   lines.push(
-    `1. 本中步骤 ${segId} 对应独立任务分支 \`${branch}\`（若项目有既有分支命名规范则优先遵循，同名分支已存在则直接接续）。`,
+    `1. 按两级分支结构推进：大步骤先从 \`main\` 分叉出 \`${stepBranch || 'step/<N>'}\`，本中步骤 \`${segId}\` 从大步骤分支再分叉出 \`${segBranch}\`（已有分支直接接续；非 Git 仓库自动退化为纯文档模式）。`,
   );
   lines.push(
-    `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 立即单笔提交」闭环推进；不再为 \`${segId}.K\` 单独新建文档（\`${segId}.K-*.md\`）或子文件夹（\`${segId}.K-*/\`），小步骤摘要记在段 \`${segId}\` 文档中，用大白话把改动要点、关键落点文件、验收结果与取舍直接写入该笔 Git commit 正文（message body），标题统一使用 \`type(${segId}.K): 摘要\`（如 \`feat(${segId}.1): ...\`），由开发步骤面板直接渲染展示并确保任意小步可配合 \`/merge-chain\` 截断合入。`,
+    `2. 每个小步骤 \`${segId}.K\` 按「实现 → 独立验收（含实跑与视觉验收）→ 直接在 \`${segBranch}\` 上单笔提交」闭环推进；不再为 \`${segId}.K\` 单独新建文档或子文件夹，小步骤摘要记在段 \`${segId}\` README，大白话记录改动要点、关键落点文件与验收结果写入该笔 commit 正文，标题统一使用 \`type(${segId}.K): 摘要\`。`,
   );
   lines.push(
-    '3. 仅在任务分支完成本地提交，不默认推送、不并回主干；未通过 `/merge-chain` 合入主干前，段/步骤 README 与路线图保持进行中（不提前标完结），待合入主干时再流转为收官。',
+    `3. 全部小步骤完成后停在 \`${segBranch}\`，暂不合并也不提前把段/步骤标完结，等待通过 \`/step-finish ${segId}\` 完成验收并将 \`${segBranch}\` 合并回 \`${stepBranch || 'main'}\`。`,
   );
   lines.push(
-    '4. **全程用大白话写清**：涉及施工计划、目标说明、段文档小步结果摘要、各笔 Git commit 标题与正文（改了什么、为什么改、效果如何、怎么验的、还差什么）以及收尾汇报，全部使用普通人一眼能看懂的大白话，不堆砌晦涩术语、黑话或代码符号墙；必须提到文件名、配置项或技术词时，紧跟一句人话说明它的作用。',
+    '4. **全程用大白话写清**：施工计划、段文档摘要、commit 标题与正文以及汇报均用普通人一眼看懂的大白话，不堆术语或代码符号墙。',
   );
   return lines.join('\n');
+}
+
+export function buildStepLaunchPrompt({
+  stepId,
+  stepTitle = '',
+  stepBranchName = '',
+  readmePath = '',
+  summary = '',
+  pendingSegments = [],
+}) {
+  const stepBranch = String(stepBranchName || '').trim() || buildDefaultStepBranch(stepId);
+  const lines = [`/step-work ${stepId}`];
+  lines.push('');
+  lines.push(`大步骤：步骤 ${stepId}${stepTitle ? ` · ${stepTitle}` : ''}`);
+  if (stepBranch) lines.push(`大步骤分支：${stepBranch}（从 main 分叉，若已存在则直接接续）`);
+  if (readmePath) lines.push(`步骤 README：${readmePath}`);
+  if (summary) lines.push(`目标摘要：${summary}`);
+
+  const cleanPending = Array.isArray(pendingSegments)
+    ? pendingSegments.filter((s) => s && s.id)
+    : [];
+  if (cleanPending.length > 0) {
+    lines.push('');
+    lines.push(`待推进中步骤（共 ${cleanPending.length} 段）：`);
+    for (const seg of cleanPending) {
+      lines.push(`- ${seg.id} ${seg.title || ''}`.trim());
+    }
+  }
+
+  lines.push('');
+  lines.push('执行规范：');
+  lines.push(
+    `1. 从 \`main\` 分叉并切换到 \`${stepBranch}\`（已存在则直接接续），按顺序为每个未完成中步骤 \`N.M\` 从 \`${stepBranch}\` 分叉出 \`step/N.M\`，小步骤 \`N.M.K\` 在 \`step/N.M\` 上直接单笔提交。`,
+  );
+  lines.push(
+    `2. 每个中步骤验收通过后，同步该段文档为收官并用 \`git merge --no-ff\` 合并回 \`${stepBranch}\`（删除已合入的 \`step/N.M\`），下一段再从更新后的 \`${stepBranch}\` 分叉。`,
+  );
+  lines.push(
+    `3. 本大步骤全部中步骤在 \`${stepBranch}\` 汇总完成后，停留等待 \`/step-finish ${stepId}\` 整步验收并合并回 \`main\`。全程使用大白话记录。`,
+  );
+  return lines.join('\n');
+}
+
+export function buildStepFinishCommand({ stepId, segmentId } = {}) {
+  const segId = String(segmentId || '').trim();
+  if (segId) return `/step-finish ${segId}`;
+  if (stepId != null && String(stepId).trim()) return `/step-finish ${String(stepId).trim()}`;
+  return '/step-finish';
 }
 
 export function buildMergeChainCommand({
@@ -117,6 +193,8 @@ export function buildCloseoutPrompt({
   stepId,
   stepTitle = '',
   branchName,
+  stepBranchName = '',
+  targetBranch = '',
   baseBranch = 'main',
   commitSha = '',
   readmePath = '',
@@ -126,17 +204,29 @@ export function buildCloseoutPrompt({
 }) {
   const segId = String(segmentId || '').trim();
   const title = String(segmentTitle || '').trim();
+  const resolvedStepId =
+    stepId != null
+      ? stepId
+      : /^\d+\.\d+$/.test(segId)
+        ? parseInt(segId.split('.')[0], 10)
+        : null;
   const sourceBranch = String(branchName || '').trim() || buildDefaultSegmentBranch(segId);
-  const targetBranch = String(baseBranch || 'main').trim() || 'main';
+  const resolvedTarget =
+    String(targetBranch || '').trim() ||
+    String(stepBranchName || '').trim() ||
+    (resolvedStepId != null ? buildDefaultStepBranch(resolvedStepId) : '') ||
+    String(baseBranch || 'main').trim() ||
+    'main';
+  const isTrunkTarget = /^(?:main|master|develop)$/i.test(resolvedTarget);
   const msg = title ? `feat(${segId}): ${title}` : `feat(${segId}): 收官合入`;
 
   const lines = [
-    `/merge-chain --source ${sourceBranch} --target ${targetBranch} --message "${msg}"`,
+    `/step-finish ${segId}`,
     '',
     `请对中步骤（分段）${segId}${title ? ` ${title}` : ''}${
-      stepId != null ? `（步骤 ${stepId}${stepTitle ? `：${stepTitle}` : ''}）` : ''
-    }执行正式收官并合入主干：`,
-    `- 源分支：${sourceBranch} → 目标主干：${targetBranch}${
+      resolvedStepId != null ? `（步骤 ${resolvedStepId}${stepTitle ? `：${stepTitle}` : ''}）` : ''
+    }执行验收收官并合并回 ${resolvedTarget}：`,
+    `- 源分支：${sourceBranch} → 目标分支：${resolvedTarget}${
       commitSha ? `（当前分支最新提交：${commitSha}）` : ''
     }`,
   ];
@@ -146,15 +236,71 @@ export function buildCloseoutPrompt({
   if (planDoc) lines.push(`- 施工计划：${planDoc}`);
 
   lines.push('');
-  lines.push('收官执行步骤（顺序执行）：');
+  lines.push('收官执行步骤（按 /step-finish 规范顺序执行）：');
   lines.push(
-    `1. **流转文档为正式收官状态（全部用大白话）**：确认当前位于任务分支 \`${sourceBranch}\`，无需为小步骤补建 \`${segId}.K\` 独立文档或文件夹（小步明细已由各笔 \`${segId}.K\` commit message 承载），只需同步更新段 \`${segId}\` README（含 \`## 结果\` 与 \`## 任务与记录\` 小步结果摘要）、步骤 README、路线图（含顶部 \`agy-steps/v1\` YAML Frontmatter 的 \`status: completed\` / \`status_label: 收官\` 及路线图 \`next_segment\` 指针）与施工计划头部；写入的目标、计划补充、结果信息与小步摘要**全部必须用大白话写清楚**（说清做成了什么、实际效果和边界，不堆术语与代码符号墙，让人一眼看懂）。若文档有改动则在 \`${sourceBranch}\` 上提交 \`docs(${segId}): 同步段/步骤/路线图收官状态\`（若文档已是收官态且工作区干净，直接跳过本步）。`,
+    `1. **检查与验收**：确认当前处于 \`${sourceBranch}\` 且工作区干净（有未提交变更先核对提交），复核本段所有小步骤 \`${segId}.K\` 已实现并验收通过。`,
   );
   lines.push(
-    `2. **执行 \`/merge-chain\` 合入主干**：以 \`${sourceBranch}\` 最新提交为 \`--commit\`，按 \`/merge-chain\` 技能先 \`--dry-run\` 校验，再将整段提交链灯笼合入 \`${targetBranch}\`（合并标题 \`${msg}\`）。`,
+    `2. **大白话同步段文档**：更新段 \`${segId}\` README（\`status: completed\` / \`status_label: 收官\`、\`## 结果\` 与小步摘要）、步骤 README 段列表与路线图 \`next_segment\` 指针（注意：${
+      isTrunkTarget
+        ? '仅同步本段状态，若大步骤还有未完成段则步骤保持进行中'
+        : `大步骤 \`步骤 ${resolvedStepId}\` 在全部中步骤合入 \`${resolvedTarget}\` 并执行 \`/step-finish ${resolvedStepId}\` 前保持进行中`
+    }）；如有改动则在 \`${sourceBranch}\` 提交 \`docs(${segId}): 同步段收官文档\`。`,
   );
   lines.push(
-    `3. **清理临时分支**：合入成功后确认 \`${sourceBranch}\` 已推进到合并端点，安全删除临时分支 \`git branch -d ${sourceBranch}\`，让开发步骤面板自动刷新为「收官」并关联该次 \`/merge-chain\` 合并提交。`,
+    `3. **保留分支结构合入目标分支**：切换到 \`${resolvedTarget}\`（兼容旧单级历史时若无大步骤分支且明确合主干则合入 \`${baseBranch || 'main'}\`），执行 \`git merge --no-ff ${sourceBranch}\`（标题 \`${msg}\`，正文列出本段合入提交清单），合入后用 \`git branch -d ${sourceBranch}\` 安全删除已合入的中步骤分支；${
+      isTrunkTarget ? '合入主干后按需推送。' : '中步骤合入大步骤分支默认不推送远端，留待整步收官时统一合并回 main 并推送。'
+    }`,
+  );
+  return lines.join('\n');
+}
+
+export function buildStepFinishPrompt({
+  stepId,
+  stepTitle = '',
+  branchName = '',
+  baseBranch = 'main',
+  commitSha = '',
+  stepReadmePath = '',
+  roadmapDoc = '',
+  mergedSegmentCount = 0,
+  totalSegmentCount = 0,
+  activeSegmentBranches = [],
+}) {
+  const sourceBranch = String(branchName || '').trim() || buildDefaultStepBranch(stepId);
+  const targetBranch = String(baseBranch || 'main').trim() || 'main';
+  const title = String(stepTitle || '').trim();
+  const msg = title
+    ? `feat(step-${stepId}): 步骤 ${stepId} ${title} 全段收官`
+    : `feat(step-${stepId}): 步骤 ${stepId} 全段收官`;
+
+  const lines = [
+    `/step-finish ${stepId}`,
+    '',
+    `请对大步骤「步骤 ${stepId}${title ? ` · ${title}` : ''}」执行整步验收并合并回 ${targetBranch}：`,
+    `- 源分支：${sourceBranch} → 目标主干：${targetBranch}${
+      commitSha ? `（当前最新提交：${commitSha}）` : ''
+    }`,
+  ];
+  if (totalSegmentCount > 0) {
+    lines.push(`- 中步骤合入参考：${mergedSegmentCount}/${totalSegmentCount} 段`);
+  }
+  if (Array.isArray(activeSegmentBranches) && activeSegmentBranches.length > 0) {
+    lines.push(`- 注意：检测到尚未合入的关联子分支 ${activeSegmentBranches.join('、')}，请先确认是否需先执行对应段 /step-finish。`);
+  }
+  if (stepReadmePath) lines.push(`- 步骤 README：${stepReadmePath}`);
+  if (roadmapDoc) lines.push(`- 路线图：${roadmapDoc}`);
+
+  lines.push('');
+  lines.push('整步收官执行步骤（按 /step-finish 规范顺序执行）：');
+  lines.push(
+    `1. **全段完备性与回归验收**：确认步骤 ${stepId} 下的所有中步骤均已完成并合入 \`${sourceBranch}\`（无残留未合入 \`step/${stepId}.*\` 分支），在 \`${sourceBranch}\` 上跑一轮整步构建/测试回归。`,
+  );
+  lines.push(
+    `2. **大白话同步整步收官文档**：更新步骤 ${stepId} README（\`status: completed\` / \`status_label: 全段收官\` 与整步总结）及路线图（更新 \`current_step\` 与 \`next_segment\`），如有改动在 \`${sourceBranch}\` 提交 \`docs(step-${stepId}): 同步步骤 ${stepId} 全段收官文档\`。`,
+  );
+  lines.push(
+    `3. **保留分支结构合并回 ${targetBranch}**：切换到 \`${targetBranch}\`，执行 \`git merge --no-ff ${sourceBranch}\`（标题 \`${msg}\`，正文按 \`合入步骤 ${stepId} 共 M 个分段：\` 列出各中步骤合并提交），用 \`git branch -d ${sourceBranch}\` 安全删除大步骤分支，并推送 \`${targetBranch}\`（若未配置远端或加 \`no-push\` 则跳过推送）。`,
   );
   return lines.join('\n');
 }
@@ -176,12 +322,13 @@ export function extractSegmentIdFromText(text, validSegmentIds) {
   if (!s) return null;
 
   const patterns = [
+    { re: /\/step-(?:work|finish)\b[^\r\n]*?(?:^|[\s:：#])(\d+\.\d+)(?!\.\d)\b/i, confidence: 99 },
     { re: /\/branch-execute\b[^\r\n]*?\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 98 },
     { re: /\bbranch=(?:goal|step|seg|segment|feat|fix)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 96 },
     { re: /\/branch-execute\b[^\r\n]*?(?:[\/\\](\d+\.\d+)-|(?:^|[\s:：#])(\d+\.\d+)(?!\.\d)\b)/i, confidence: 95 },
     { re: /\/plan-execute\s+(\d+\.\d+)(?!\.\d)\b/i, confidence: 95 },
     { re: /\b(?:branch|plan)[\s_-]+execute\b[^\r\n]*?(?:goal\/|step\/|中步骤\s*|分段\s*|段\s*)?(\d+\.\d+)(?!\.\d)\b/i, confidence: 90 },
-    { re: /\b(?:goal|step)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 88 },
+    { re: /\b(?:step|goal)\/(\d+\.\d+)(?!\.\d)\b/i, confidence: 88 },
     { re: /(?:中步骤（分段）|中步骤|施工分段|施工|分段|segment)\s*[:：#]?\s*(\d+\.\d+)(?!\.\d)\b/i, confidence: 85 },
     { re: /^\[?(\d+\.\d+)(?!\.\d)\]?(?:\s*[·\-—:：]|\s+)/, confidence: 80 },
   ];
@@ -215,9 +362,9 @@ export function isRawPromptLikeText(text) {
   if (!s) return false;
   const firstLine = s.split(/\r?\n/)[0].trim();
   if (/^\/[a-zA-Z][a-zA-Z0-9_-]*(?:\s|$)/.test(firstLine)) return true;
-  if (/(?:^|\s)branch=(?:goal|step|seg|segment|feat|fix)\/\d+\.\d+/i.test(firstLine)) return true;
+  if (/(?:^|\s)branch=(?:goal|step|seg|segment|feat|fix)\/\d+(?:\.\d+)?/i.test(firstLine)) return true;
   if (/\.agents[\/\\]docs[\/\\]开发步骤[\/\\]/i.test(firstLine)) return true;
-  if (/^(?:中步骤（分段）|施工计划|段\s*README|执行与提交规范)\s*[:：]/.test(firstLine)) return true;
+  if (/^(?:大步骤|中步骤（分段）|施工计划|段\s*README|步骤\s*README|执行与提交规范)\s*[:：]/.test(firstLine)) return true;
   return false;
 }
 

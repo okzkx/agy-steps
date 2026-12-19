@@ -16,19 +16,50 @@ const MAX_ACTIVE_BRANCH_DETAILS = 12;
 const MAX_BRANCH_COMMITS = 40;
 const MAX_CACHE_ENTRIES = 16;
 
-export function buildDefaultSegmentBranch(segmentId) {
-  const id = String(segmentId || '').trim();
-  return id ? `goal/${id}` : '';
+export function buildDefaultStepBranch(stepId) {
+  const id = stepId != null ? String(stepId).trim() : '';
+  return id ? `step/${id}` : '';
 }
 
-export function isActiveUnmergedBranch(brMatch, ahead, mergeCommit, baseBranch = '') {
-  if (mergeCommit) return false;
+export function buildDefaultSegmentBranch(segmentId) {
+  const id = String(segmentId || '').trim();
+  return id ? `step/${id}` : '';
+}
+
+export function isActiveUnmergedBranch(brMatch, ahead, mergeCommit, compareBranch = '', baseBranch = '') {
   if (!brMatch?.branch?.name) return false;
+  if (compareBranch && brMatch.branch.name === compareBranch) return false;
   if (baseBranch && brMatch.branch.name === baseBranch) return false;
   const aheadCount = ahead?.aheadCount || 0;
+  // Even if an older mergeCommit exists, a living local branch with new unmerged commits is active
   if (aheadCount > 0) return true;
+  if (mergeCommit) return false;
   if (brMatch.branch.isCurrent) return true;
   return false;
+}
+
+export function extractStepIdFromBranch(branchName, validStepIds = null) {
+  const name = String(branchName || '').trim();
+  if (!name) return null;
+
+  const patterns = [
+    { re: /^step\/(\d+)(?!\.\d)$/i, priority: 100 },
+    { re: /^step\/(\d+)(?!\.\d)[-_]/i, priority: 96 },
+    { re: /^goal\/(\d+)(?!\.\d)$/i, priority: 92 },
+    { re: /^goal\/(\d+)(?!\.\d)[-_]/i, priority: 88 },
+    { re: /^(?:milestone|stage|phase)\/(\d+)(?!\.\d)(?:$|[-_])/i, priority: 82 },
+  ];
+
+  for (const { re, priority } of patterns) {
+    const m = name.match(re);
+    if (m && m[1]) {
+      const stepId = parseInt(m[1], 10);
+      if (Number.isInteger(stepId) && (!validStepIds || validStepIds.size === 0 || validStepIds.has(stepId))) {
+        return { stepId, priority };
+      }
+    }
+  }
+  return null;
 }
 
 export function extractSegmentIdFromBranch(branchName, validSegmentIds) {
@@ -36,9 +67,11 @@ export function extractSegmentIdFromBranch(branchName, validSegmentIds) {
   if (!name) return null;
 
   const patterns = [
-    { re: /^goal\/(\d+\.\d+)(?!\.\d)$/i, priority: 100 },
+    { re: /^step\/(\d+\.\d+)(?!\.\d)$/i, priority: 100 },
+    { re: /^goal\/(\d+\.\d+)(?!\.\d)$/i, priority: 98 },
+    { re: /^step\/(\d+\.\d+)(?!\.\d)[-_\/]/i, priority: 96 },
     { re: /^goal\/(\d+\.\d+)(?!\.\d)[-_\/]/i, priority: 95 },
-    { re: /^(?:step|seg|segment|feat|fix|task|work)\/(\d+\.\d+)(?!\.\d)(?:$|[-_\/])/i, priority: 92 },
+    { re: /^(?:seg|segment|feat|fix|task|work)\/(\d+\.\d+)(?!\.\d)(?:$|[-_\/])/i, priority: 92 },
     { re: /(?:^|\/)(\d+\.\d+)(?!\.\d)(?:$|[-_])/i, priority: 84 },
   ];
 
@@ -118,12 +151,92 @@ export function extractTaskIdsFromCommitSubject(subject, validSegmentIds = null)
   return found;
 }
 
+export function extractStepIdFromMergeSubject(subject, validStepIds = null) {
+  const text = String(subject || '').trim();
+  if (!text) return null;
+
+  const isValidStep = (n) =>
+    Number.isInteger(n) && n >= 0 && (!validStepIds || validStepIds.size === 0 || validStepIds.has(n));
+
+  // Default Git merge commit message: Merge branch 'step/1' or Merge branch 'goal/1'
+  const gitMergeMatch = text.match(/^Merge\s+(?:remote-tracking\s+)?branch\s+['"](?:[^/'"]+\/)?(?:step|goal)\/(\d+)(?:[-_][^'"]*)?['"]/i);
+  if (gitMergeMatch) {
+    const stepId = parseInt(gitMergeMatch[1], 10);
+    if (isValidStep(stepId)) {
+      return { stepId, priority: 90, isDocs: false };
+    }
+  }
+
+  const ccMatch = text.match(/^([a-zA-Z][a-zA-Z0-9_-]*)(?:\(([^)]+)\))?!?\s*[:：]\s*(.*)$/);
+  const commitType = ccMatch ? ccMatch[1].toLowerCase() : '';
+  const scopeText = ccMatch ? (ccMatch[2] || '').trim() : '';
+  const descText = ccMatch ? (ccMatch[3] || '').trim() : text;
+  const isDocs = commitType === 'docs';
+
+  // Reject explicit N.M or N.M.K scopes
+  if (/^\d+\.\d+(?:\.\d+)?$/.test(scopeText)) {
+    return null;
+  }
+
+  // 1. Explicit step scope: feat(step-1): ... / feat(step/1): ... / feat(步骤1): ... / feat(步骤 1): ...
+  const stepScopeMatch = scopeText.match(/^(?:step[-_/]?|步骤\s*)(\d+)$/i);
+  if (stepScopeMatch) {
+    const stepId = parseInt(stepScopeMatch[1], 10);
+    if (isValidStep(stepId)) {
+      if (isDocs && /^(?:立案|规划|登记|启动)/.test(descText)) return null;
+      return { stepId, priority: isDocs ? 92 : 100, isDocs };
+    }
+  }
+
+  // 2. Bare integer scope: feat(1): 步骤 1 ... (must not be a docs planning commit)
+  if (/^\d+$/.test(scopeText)) {
+    const stepId = parseInt(scopeText, 10);
+    if (isValidStep(stepId)) {
+      if (isDocs && (!/(?:收官|完成|合入)/.test(descText) || /^(?:立案|规划|登记|启动)/.test(descText))) {
+        return null;
+      }
+      return { stepId, priority: isDocs ? 88 : 96, isDocs };
+    }
+  }
+
+  // Exclude multi-step planning/registration docs
+  const planningScope = /^(?:开发步骤|路线图|文档|文档重构|规范|登记处|外置拓展|笔记)$/.test(scopeText);
+  if (isDocs && planningScope) {
+    return null;
+  }
+
+  // Strip ranges like 步骤 1～3 or 步骤 1-3
+  const cleanedDesc = descText.replace(/步骤\s*\d+\s*[～~—–-]\s*(?:步骤\s*)?\d+/g, ' ');
+  if (/^(?:立案|规划|登记|启动)/.test(cleanedDesc)) {
+    return null;
+  }
+
+  // 3. Description explicitly names "步骤 N ... 收官/全段/合入/完成" (and does not target a single N.M)
+  if (!/(?<![\d.a-zA-Z])\d+\.\d+(?![\d.])/.test(cleanedDesc)) {
+    const stepDescMatch = cleanedDesc.match(/步骤\s*(\d+)(?!\.\d)[^\r\n]*(?:收官|全段|合入|完成)/);
+    if (stepDescMatch) {
+      const stepId = parseInt(stepDescMatch[1], 10);
+      if (isValidStep(stepId)) {
+        return { stepId, priority: isDocs ? 82 : 88, isDocs };
+      }
+    }
+  }
+
+  return null;
+}
+
 export function extractSegmentIdFromMergeSubject(subject, validSegmentIds = null) {
   const text = String(subject || '').trim();
   if (!text) return null;
 
   const isValidSeg = (id) =>
     Boolean(id && /^\d+\.\d+$/.test(id) && (!validSegmentIds || validSegmentIds.size === 0 || validSegmentIds.has(id)));
+
+  // Default Git merge commit message: Merge branch 'step/1.2' or Merge branch 'goal/1.2'
+  const gitMergeMatch = text.match(/^Merge\s+(?:remote-tracking\s+)?branch\s+['"](?:[^/'"]+\/)?(?:step|goal|seg|segment)\/(\d+\.\d+)(?!\.\d)(?:[-_][^'"]*)?['"]/i);
+  if (gitMergeMatch && isValidSeg(gitMergeMatch[1])) {
+    return { segmentId: gitMergeMatch[1], priority: 89, isDocs: false };
+  }
 
   const ccMatch = text.match(/^([a-zA-Z][a-zA-Z0-9_-]*)(?:\(([^)]+)\))?!?\s*[:：]\s*(.*)$/);
   const commitType = ccMatch ? ccMatch[1].toLowerCase() : '';
@@ -137,7 +250,7 @@ export function extractSegmentIdFromMergeSubject(subject, validSegmentIds = null
   }
 
   // Exclude obvious multi-segment planning / doc-registration merges when scope is not N.M
-  const planningScope = /^(?:开发步骤|路线图|文档|文档重构|规范|登记处|外置拓展|步骤\d+|笔记)$/.test(scopeText);
+  const planningScope = /^(?:开发步骤|路线图|文档|文档重构|规范|登记处|外置拓展|步骤\d+|step-?\d+|笔记)$/i.test(scopeText);
   if (isDocs && planningScope) {
     return null;
   }
@@ -164,7 +277,9 @@ export function extractSegmentIdFromMergeSubject(subject, validSegmentIds = null
 
 export function parseMergeBodyCommits(body, validSegmentIds = null) {
   const raw = String(body || '');
-  const declaredMatch = raw.match(/合入\s+(\d+)\s*个提交/);
+  const declaredMatch =
+    raw.match(/合入(?:步骤\s*\d+\s*)?共?\s*(\d+)\s*个?(?:提交|分段|中步骤)/) ||
+    raw.match(/合入\s+(\d+)\s*个提交/);
   const declaredCount = declaredMatch ? parseInt(declaredMatch[1], 10) || 0 : 0;
 
   const commits = [];
@@ -177,10 +292,13 @@ export function parseMergeBodyCommits(body, validSegmentIds = null) {
     const key = shortSha.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    const taskIds = extractTaskIdsFromCommitSubject(subject, validSegmentIds);
+    const segHit = taskIds.length === 0 ? extractSegmentIdFromMergeSubject(subject, validSegmentIds) : null;
     commits.push({
       shortSha,
       subject,
-      taskIds: extractTaskIdsFromCommitSubject(subject, validSegmentIds),
+      taskIds,
+      segmentId: segHit ? segHit.segmentId : null,
     });
   }
 
@@ -287,13 +405,19 @@ async function computeFastRefsSignature(gitDir, commonDir) {
   return h.digest('hex').slice(0, 16);
 }
 
-function collectValidSegments(workspaceData) {
+function collectValidStepsAndSegments(workspaceData) {
+  const stepIds = new Set();
+  const stepSegCounts = new Map();
   const segIds = new Set();
   const taskCounts = new Map();
   if (!workspaceData?.found || !Array.isArray(workspaceData.steps)) {
-    return { segIds, taskCounts };
+    return { stepIds, stepSegCounts, segIds, taskCounts };
   }
   for (const step of workspaceData.steps) {
+    if (typeof step?.id === 'number' && Number.isInteger(step.id)) {
+      stepIds.add(step.id);
+      stepSegCounts.set(step.id, Array.isArray(step.segments) ? step.segments.length : 0);
+    }
     for (const seg of step.segments || []) {
       if (!seg?.id) continue;
       segIds.add(seg.id);
@@ -306,7 +430,30 @@ function collectValidSegments(workspaceData) {
       taskCounts.set(seg.id, count);
     }
   }
-  return { segIds, taskCounts };
+  return { stepIds, stepSegCounts, segIds, taskCounts };
+}
+
+function parseMergeRecords(rawOut, { onBaseBranch = false, baseFirstParentMerges = null } = {}) {
+  const list = [];
+  for (const rec of String(rawOut || '').split('\x1e')) {
+    const trimmed = rec.trim();
+    if (!trimmed) continue;
+    const [sha, shortSha, unixStr, parentsStr, subject, ...bodyParts] = trimmed.split('\x1f');
+    if (!sha) continue;
+    const cleanSha = sha.trim();
+    const tsSec = parseInt(unixStr || '0', 10);
+    list.push({
+      sha: cleanSha,
+      shortSha: (shortSha || cleanSha.slice(0, 7)).trim(),
+      timestamp: Number.isFinite(tsSec) && tsSec > 0 ? tsSec * 1000 : 0,
+      parents: (parentsStr || '').trim().split(/\s+/).filter(Boolean),
+      subject: (subject || '').trim(),
+      body: bodyParts.join('\x1f').trim(),
+      onBaseBranch: Boolean(onBaseBranch),
+      isBaseFirstParent: Boolean(onBaseBranch && baseFirstParentMerges?.has(cleanSha)),
+    });
+  }
+  return list;
 }
 
 function detectBaseBranch(localBranches, remoteHeadTargets) {
@@ -419,9 +566,10 @@ export class GitTracker {
 
       const baseBranch = detectBaseBranch(localBranches, remoteHeadTargets);
       const mergeCommits = [];
+      const seenMergeShas = new Set();
 
       if (baseBranch) {
-        const [mergedOut, mergesLogOut] = await Promise.all([
+        const [mergedOut, firstParentMergeShasOut, baseMergesLogOut] = await Promise.all([
           runGit(repoRoot, [
             'branch',
             '--merged',
@@ -429,10 +577,16 @@ export class GitTracker {
             '--format=%(refname:short)',
           ]).catch(() => ''),
           runGit(repoRoot, [
-            'log',
+            'rev-list',
             '--merges',
             '--first-parent',
             `--max-count=${MAX_MERGE_COMMITS}`,
+            baseBranch,
+          ]).catch(() => ''),
+          runGit(repoRoot, [
+            'log',
+            '--merges',
+            `--max-count=${MAX_MERGE_COMMITS + 150}`,
             '--format=%H%x1f%h%x1f%ct%x1f%P%x1f%s%x1f%b%x1e',
             baseBranch,
           ]).catch(() => ''),
@@ -445,20 +599,42 @@ export class GitTracker {
             .filter(Boolean),
         );
 
-        for (const rec of mergesLogOut.split('\x1e')) {
-          const trimmed = rec.trim();
-          if (!trimmed) continue;
-          const [sha, shortSha, unixStr, parentsStr, subject, ...bodyParts] = trimmed.split('\x1f');
-          if (!sha) continue;
-          const tsSec = parseInt(unixStr || '0', 10);
-          mergeCommits.push({
-            sha: sha.trim(),
-            shortSha: (shortSha || sha.slice(0, 7)).trim(),
-            timestamp: Number.isFinite(tsSec) && tsSec > 0 ? tsSec * 1000 : 0,
-            parents: (parentsStr || '').trim().split(/\s+/).filter(Boolean),
-            subject: (subject || '').trim(),
-            body: bodyParts.join('\x1f').trim(),
-          });
+        const baseFirstParentMerges = new Set(
+          firstParentMergeShasOut
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        );
+
+        for (const mc of parseMergeRecords(baseMergesLogOut, {
+          onBaseBranch: true,
+          baseFirstParentMerges,
+        })) {
+          if (seenMergeShas.has(mc.sha)) continue;
+          seenMergeShas.add(mc.sha);
+          mergeCommits.push(mc);
+        }
+
+        // Also scan merges residing on active unmerged branches (e.g. step/<N> that has absorbed step/<N.M> merges)
+        const unmergedLocalNames = localBranches
+          .map((b) => b.name)
+          .filter((name) => name && name !== baseBranch && !mergedBranches.has(name))
+          .slice(0, 24);
+        if (unmergedLocalNames.length > 0) {
+          const sideMergesLogOut = await runGit(repoRoot, [
+            'log',
+            '--merges',
+            '--max-count=150',
+            '--format=%H%x1f%h%x1f%ct%x1f%P%x1f%s%x1f%b%x1e',
+            ...unmergedLocalNames,
+            '--not',
+            baseBranch,
+          ]).catch(() => '');
+          for (const mc of parseMergeRecords(sideMergesLogOut, { onBaseBranch: false })) {
+            if (seenMergeShas.has(mc.sha)) continue;
+            seenMergeShas.add(mc.sha);
+            mergeCommits.push(mc);
+          }
         }
       }
 
@@ -486,6 +662,7 @@ export class GitTracker {
         mergedBranches,
         recentCommits,
         mergeCommits,
+        branchMergedCache: new Map(),
         branchDetailsCache: new Map(),
         commitBodyCache: new Map(),
       };
@@ -508,30 +685,61 @@ export class GitTracker {
         mergedBranches: new Set(),
         recentCommits: [],
         mergeCommits: [],
+        branchMergedCache: new Map(),
         branchDetailsCache: new Map(),
         commitBodyCache: new Map(),
       };
     }
   }
 
-  async _getBranchAheadDetails(snapshot, branchName) {
+  async _getMergedBranchesInto(snapshot, targetRef) {
+    if (!snapshot?.isGitRepo || !targetRef) return new Set();
+    if (targetRef === snapshot.baseBranch) return snapshot.mergedBranches || new Set();
+    if (!snapshot.branchMergedCache) snapshot.branchMergedCache = new Map();
+    if (snapshot.branchMergedCache.has(targetRef)) {
+      return snapshot.branchMergedCache.get(targetRef);
+    }
+    const out = await runGit(snapshot.repoRoot, [
+      'branch',
+      '--merged',
+      targetRef,
+      '--format=%(refname:short)',
+    ]).catch(() => '');
+    const set = new Set(
+      out
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    snapshot.branchMergedCache.set(targetRef, set);
+    return set;
+  }
+
+  async _getBranchAheadDetails(
+    snapshot,
+    branchName,
+    compareBase = '',
+    { firstParentOnly = false } = {},
+  ) {
     if (!snapshot.isGitRepo || !branchName) {
       return { aheadCount: 0, behindCount: 0, commits: [] };
     }
+    const effectiveBase = compareBase || snapshot.baseBranch || '';
+    const cacheKey = `${effectiveBase}..${branchName}:${firstParentOnly ? 1 : 0}`;
     const cache = snapshot.branchDetailsCache;
-    if (cache?.has(branchName)) return cache.get(branchName);
+    if (cache?.has(cacheKey)) return cache.get(cacheKey);
 
-    const { repoRoot, baseBranch } = snapshot;
+    const { repoRoot } = snapshot;
     let aheadCount = 0;
     let behindCount = 0;
     let commits = [];
 
-    if (baseBranch && branchName !== baseBranch) {
+    if (effectiveBase && branchName !== effectiveBase) {
       const countOut = await runGit(repoRoot, [
         'rev-list',
         '--left-right',
         '--count',
-        `${baseBranch}...${branchName}`,
+        `${effectiveBase}...${branchName}`,
       ]).catch(() => '');
       const parts = countOut.trim().split(/\s+/);
       if (parts.length >= 2) {
@@ -540,13 +748,15 @@ export class GitTracker {
       }
 
       if (aheadCount > 0) {
-        const logOut = await runGit(repoRoot, [
+        const logArgs = [
           'log',
           '--reverse',
+          ...(firstParentOnly ? ['--first-parent'] : []),
           `--max-count=${MAX_BRANCH_COMMITS}`,
           '--format=%H%x1f%h%x1f%ct%x1f%s',
-          `${baseBranch}..${branchName}`,
-        ]).catch(() => '');
+          `${effectiveBase}..${branchName}`,
+        ];
+        const logOut = await runGit(repoRoot, logArgs).catch(() => '');
         for (const line of logOut.split(/\r?\n/)) {
           if (!line.trim()) continue;
           const [sha, shortSha, unixStr, ...subjParts] = line.split('\x1f');
@@ -563,7 +773,7 @@ export class GitTracker {
     }
 
     const res = { aheadCount, behindCount, commits };
-    cache?.set(branchName, res);
+    cache?.set(cacheKey, res);
     return res;
   }
 
@@ -627,6 +837,88 @@ export class GitTracker {
     }
   }
 
+  _matchStepBranches(snapshot, validStepIds) {
+    const matched = new Map();
+    for (const br of snapshot.localBranches || []) {
+      if (br.name === snapshot.baseBranch) continue;
+      const hit = extractStepIdFromBranch(br.name, validStepIds);
+      if (!hit) continue;
+      const isMerged = snapshot.mergedBranches?.has(br.name) || false;
+      const prev = matched.get(hit.stepId);
+      const score = (item, priority, merged) => [
+        priority,
+        item.isCurrent ? 2 : 0,
+        merged ? 0 : 1,
+        item.timestampMs || 0,
+      ];
+      let replace = !prev;
+      if (prev) {
+        const a = score(br, hit.priority, isMerged);
+        const b = score(prev.branch, prev.priority, prev.merged);
+        for (let i = 0; i < a.length; i += 1) {
+          if (a[i] !== b[i]) {
+            replace = a[i] > b[i];
+            break;
+          }
+        }
+      }
+      if (replace) {
+        matched.set(hit.stepId, {
+          branch: br,
+          priority: hit.priority,
+          merged: isMerged,
+        });
+      }
+    }
+    return matched;
+  }
+
+  _matchStepMergeCommits(snapshot, validStepIds, validSegmentIds = null) {
+    const matched = new Map();
+    for (const mc of snapshot.mergeCommits || []) {
+      if (!mc.onBaseBranch) continue;
+      const hit = extractStepIdFromMergeSubject(mc.subject, validStepIds);
+      if (!hit) continue;
+      const prev = matched.get(hit.stepId);
+      const score = (item, priority, isDocs) => [
+        item.isBaseFirstParent ? 2 : 1,
+        priority,
+        isDocs ? 0 : 1,
+        item.timestamp || 0,
+      ];
+      let replace = !prev;
+      if (prev) {
+        const a = score(mc, hit.priority, hit.isDocs);
+        const b = score(prev.raw, prev.priority, prev.isDocs);
+        for (let i = 0; i < a.length; i += 1) {
+          if (a[i] !== b[i]) {
+            replace = a[i] > b[i];
+            break;
+          }
+        }
+      }
+      if (replace) {
+        const parsedBody = parseMergeBodyCommits(mc.body, validSegmentIds);
+        matched.set(hit.stepId, {
+          raw: mc,
+          priority: hit.priority,
+          isDocs: hit.isDocs,
+          mergeCommit: {
+            sha: mc.sha,
+            shortSha: mc.shortSha,
+            subject: mc.subject,
+            timestamp: mc.timestamp,
+            commitCount: parsedBody.commitCount,
+            commits: parsedBody.commits,
+            onBaseBranch: Boolean(mc.onBaseBranch),
+            isBaseFirstParent: Boolean(mc.isBaseFirstParent),
+          },
+        });
+      }
+    }
+    return matched;
+  }
+
   _matchSegmentBranches(snapshot, validSegmentIds) {
     const matched = new Map();
     for (const br of snapshot.localBranches || []) {
@@ -673,6 +965,7 @@ export class GitTracker {
         priority,
         isDocs ? 0 : 1,
         item.timestamp || 0,
+        item.onBaseBranch ? 1 : 0,
       ];
       let replace = !prev;
       if (prev) {
@@ -698,6 +991,8 @@ export class GitTracker {
             timestamp: mc.timestamp,
             commitCount: parsedBody.commitCount,
             commits: parsedBody.commits,
+            onBaseBranch: Boolean(mc.onBaseBranch),
+            isBaseFirstParent: Boolean(mc.isBaseFirstParent),
           },
         });
       }
@@ -773,7 +1068,7 @@ export class GitTracker {
       }
     }
 
-    // 4. Fallback for older merged segments (> MAX_RECENT_COMMITS ago): index commits from merge-chain body
+    // 4. Fallback for older merged segments (> MAX_RECENT_COMMITS ago): index commits from merge body
     for (const { mergeCommit } of matchedMergeCommits.values()) {
       for (const bc of mergeCommit.commits || []) {
         for (const tid of bc.taskIds || []) {
@@ -792,6 +1087,17 @@ export class GitTracker {
     return byTask;
   }
 
+  _resolveSegmentCompareBase(segId, matchedStepBranches, baseBranch) {
+    const stepId = parseInt(String(segId || '').split('.')[0], 10);
+    if (Number.isInteger(stepId)) {
+      const stepBr = matchedStepBranches.get(stepId);
+      if (stepBr?.branch?.name) {
+        return stepBr.branch.name;
+      }
+    }
+    return baseBranch || '';
+  }
+
   async resolveWorkspaceGitContext(workspaceRoot, workspaceData, { forceRefresh = false } = {}) {
     const snapshot = await this._loadRawSnapshot(workspaceRoot, { forceRefresh });
     if (!snapshot.isGitRepo) {
@@ -802,15 +1108,38 @@ export class GitTracker {
         baseBranch: '',
         headSha: '',
         gitSignature: 'no-git',
+        stepsById: {},
         segmentsById: {},
       };
     }
 
-    const { segIds, taskCounts } = collectValidSegments(workspaceData);
+    const { stepIds, stepSegCounts, segIds, taskCounts } = collectValidStepsAndSegments(workspaceData);
+    const matchedStepBranches = this._matchStepBranches(snapshot, stepIds);
+    const matchedStepMergeCommits = this._matchStepMergeCommits(snapshot, stepIds, segIds);
     const matchedBranches = this._matchSegmentBranches(snapshot, segIds);
     const matchedMergeCommits = this._matchSegmentMergeCommits(snapshot, segIds);
 
-    // Fetch ahead/behind details for the most relevant matched branches (current first, then newest)
+    // Fetch ahead/behind details for matched major step branches (vs baseBranch)
+    const sortedStepBranches = Array.from(matchedStepBranches.entries()).sort((a, b) => {
+      if (a[1].branch.isCurrent !== b[1].branch.isCurrent) return a[1].branch.isCurrent ? -1 : 1;
+      if (a[1].merged !== b[1].merged) return a[1].merged ? 1 : -1;
+      return (b[1].branch.timestampMs || 0) - (a[1].branch.timestampMs || 0);
+    });
+    const aheadDetailsByStep = new Map();
+    await Promise.all(
+      sortedStepBranches.slice(0, MAX_ACTIVE_BRANCH_DETAILS).map(async ([stepId, info]) => {
+        const details = await this._getBranchAheadDetails(
+          snapshot,
+          info.branch.name,
+          snapshot.baseBranch,
+          { firstParentOnly: true },
+        );
+        aheadDetailsByStep.set(stepId, details);
+      }),
+    );
+
+    // Fetch ahead/behind details for the most relevant matched segment branches
+    // (compare against parent step/<N> branch when present, else baseBranch)
     const sortedMatched = Array.from(matchedBranches.entries()).sort((a, b) => {
       if (a[1].branch.isCurrent !== b[1].branch.isCurrent) return a[1].branch.isCurrent ? -1 : 1;
       if (a[1].merged !== b[1].merged) return a[1].merged ? 1 : -1;
@@ -819,10 +1148,18 @@ export class GitTracker {
 
     const branchCommitsBySegment = new Map();
     const aheadDetailsBySegment = new Map();
+    const compareBaseBySegment = new Map();
+    const mergedIntoTargetBySegment = new Map();
     await Promise.all(
       sortedMatched.slice(0, MAX_ACTIVE_BRANCH_DETAILS).map(async ([segId, info]) => {
-        const details = await this._getBranchAheadDetails(snapshot, info.branch.name);
+        const compareBase = this._resolveSegmentCompareBase(segId, matchedStepBranches, snapshot.baseBranch);
+        compareBaseBySegment.set(segId, compareBase);
+        const [details, mergedSet] = await Promise.all([
+          this._getBranchAheadDetails(snapshot, info.branch.name, compareBase),
+          this._getMergedBranchesInto(snapshot, compareBase),
+        ]);
         aheadDetailsBySegment.set(segId, details);
+        mergedIntoTargetBySegment.set(segId, mergedSet.has(info.branch.name));
         if (details.commits.length > 0) {
           branchCommitsBySegment.set(segId, {
             branchName: info.branch.name,
@@ -854,19 +1191,65 @@ export class GitTracker {
       ...matchedTasksBySeg.keys(),
     ]);
     const segmentsById = {};
+    const mergedSegCountByStep = new Map();
+    const activeSegBranchesByStep = new Map();
+
     for (const segId of relevantSegIds) {
+      const stepId = parseInt(String(segId).split('.')[0], 10);
+      const parentStepBr = Number.isInteger(stepId) ? matchedStepBranches.get(stepId) || null : null;
       const brMatch = matchedBranches.get(segId);
       const mcMatch = matchedMergeCommits.get(segId)?.mergeCommit || null;
       const ahead = aheadDetailsBySegment.get(segId);
       const matchedTaskSet = matchedTasksBySeg.get(segId);
-      const awaitingMerge = isActiveUnmergedBranch(brMatch, ahead, mcMatch, snapshot.baseBranch);
-      const merged = !awaitingMerge && Boolean(mcMatch || (brMatch?.merged && (ahead?.aheadCount || 0) === 0));
+      const compareBase =
+        compareBaseBySegment.get(segId) ||
+        this._resolveSegmentCompareBase(segId, matchedStepBranches, snapshot.baseBranch);
+      const isMergedIntoTarget = brMatch
+        ? (mergedIntoTargetBySegment.get(segId) ?? brMatch.merged)
+        : false;
+      const awaitingMerge = isActiveUnmergedBranch(
+        brMatch,
+        ahead,
+        mcMatch,
+        compareBase,
+        snapshot.baseBranch,
+      );
+      const merged =
+        !awaitingMerge &&
+        Boolean(mcMatch || (isMergedIntoTarget && (ahead?.aheadCount || 0) === 0));
+      const mergedToMain =
+        merged &&
+        Boolean(
+          mcMatch?.onBaseBranch ||
+            (brMatch?.merged && (ahead?.aheadCount || 0) === 0 && !parentStepBr),
+        );
+      const mergedInto = merged
+        ? mergedToMain
+          ? snapshot.baseBranch || 'main'
+          : parentStepBr?.branch?.name ||
+            (Number.isInteger(stepId) ? buildDefaultStepBranch(stepId) : '')
+        : '';
+      const mergeTarget = compareBase || snapshot.baseBranch || 'main';
+
+      if (Number.isInteger(stepId)) {
+        if (merged) {
+          mergedSegCountByStep.set(stepId, (mergedSegCountByStep.get(stepId) || 0) + 1);
+        }
+        if (awaitingMerge && brMatch?.branch?.name) {
+          if (!activeSegBranchesByStep.has(stepId)) activeSegBranchesByStep.set(stepId, []);
+          activeSegBranchesByStep.get(stepId).push(brMatch.branch.name);
+        }
+      }
+
       segmentsById[segId] = {
         segmentId: segId,
         expectedBranch: buildDefaultSegmentBranch(segId),
         branchName: brMatch ? brMatch.branch.name : null,
         isCurrent: brMatch ? brMatch.branch.isCurrent : false,
         merged,
+        mergedToMain,
+        mergedInto,
+        mergeTarget,
         awaitingMerge,
         aheadCount: ahead ? ahead.aheadCount : 0,
         behindCount: ahead ? ahead.behindCount : 0,
@@ -883,6 +1266,49 @@ export class GitTracker {
               subject: mcMatch.subject,
               timestamp: mcMatch.timestamp,
               commitCount: mcMatch.commitCount,
+              onBaseBranch: Boolean(mcMatch.onBaseBranch),
+            }
+          : null,
+      };
+    }
+
+    const relevantStepIds = new Set([
+      ...matchedStepBranches.keys(),
+      ...matchedStepMergeCommits.keys(),
+    ]);
+    const stepsById = {};
+    for (const stepId of relevantStepIds) {
+      const brMatch = matchedStepBranches.get(stepId) || null;
+      const mcMatch = matchedStepMergeCommits.get(stepId)?.mergeCommit || null;
+      const ahead = aheadDetailsByStep.get(stepId) || null;
+      const aheadCount = ahead ? ahead.aheadCount : 0;
+      const awaitingMerge = Boolean(
+        brMatch && brMatch.branch.name !== snapshot.baseBranch && aheadCount > 0,
+      );
+      const merged = !awaitingMerge && Boolean(mcMatch);
+      stepsById[stepId] = {
+        stepId,
+        expectedBranch: buildDefaultStepBranch(stepId),
+        branchName: brMatch ? brMatch.branch.name : null,
+        isCurrent: brMatch ? brMatch.branch.isCurrent : false,
+        merged,
+        awaitingMerge,
+        aheadCount,
+        behindCount: ahead ? ahead.behindCount : 0,
+        headSha: brMatch ? brMatch.branch.shortSha : mcMatch ? mcMatch.shortSha : '',
+        headSubject: brMatch ? brMatch.branch.subject : mcMatch ? mcMatch.subject : '',
+        updatedAt: brMatch ? brMatch.branch.timestampMs : mcMatch ? mcMatch.timestamp : 0,
+        mergedSegmentCount: mergedSegCountByStep.get(stepId) || 0,
+        totalSegmentCount: stepSegCounts.get(stepId) || 0,
+        activeSegmentBranches: activeSegBranchesByStep.get(stepId) || [],
+        mergeCommit: mcMatch
+          ? {
+              sha: mcMatch.sha,
+              shortSha: mcMatch.shortSha,
+              subject: mcMatch.subject,
+              timestamp: mcMatch.timestamp,
+              commitCount: mcMatch.commitCount,
+              onBaseBranch: Boolean(mcMatch.onBaseBranch),
             }
           : null,
       };
@@ -895,6 +1321,7 @@ export class GitTracker {
       baseBranch: snapshot.baseBranch,
       headSha: snapshot.headSha,
       gitSignature: snapshot.refsSignature,
+      stepsById,
       segmentsById,
     };
   }
@@ -906,16 +1333,36 @@ export class GitTracker {
       return stepDetail;
     }
 
+    const stepId = typeof stepDetail.id === 'number' && Number.isInteger(stepDetail.id) ? stepDetail.id : null;
+    const validStepIds = stepId != null ? new Set([stepId]) : new Set();
     const segIds = new Set(stepDetail.segments.map((s) => s.id).filter(Boolean));
+    const matchedStepBranches = this._matchStepBranches(snapshot, validStepIds);
+    const matchedStepMergeCommits = this._matchStepMergeCommits(snapshot, validStepIds, segIds);
     const matchedBranches = this._matchSegmentBranches(snapshot, segIds);
     const matchedMergeCommits = this._matchSegmentMergeCommits(snapshot, segIds);
 
+    const stepBrMatch = stepId != null ? matchedStepBranches.get(stepId) || null : null;
+    const stepRawMc = stepId != null ? matchedStepMergeCommits.get(stepId)?.mergeCommit || null : null;
+    const stepAhead = stepBrMatch
+      ? await this._getBranchAheadDetails(snapshot, stepBrMatch.branch.name, snapshot.baseBranch, {
+          firstParentOnly: true,
+        })
+      : null;
+
     const branchCommitsBySegment = new Map();
     const aheadDetailsBySegment = new Map();
+    const compareBaseBySegment = new Map();
+    const mergedIntoTargetBySegment = new Map();
     await Promise.all(
       Array.from(matchedBranches.entries()).map(async ([segId, info]) => {
-        const details = await this._getBranchAheadDetails(snapshot, info.branch.name);
+        const compareBase = this._resolveSegmentCompareBase(segId, matchedStepBranches, snapshot.baseBranch);
+        compareBaseBySegment.set(segId, compareBase);
+        const [details, mergedSet] = await Promise.all([
+          this._getBranchAheadDetails(snapshot, info.branch.name, compareBase),
+          this._getMergedBranchesInto(snapshot, compareBase),
+        ]);
         aheadDetailsBySegment.set(segId, details);
+        mergedIntoTargetBySegment.set(segId, mergedSet.has(info.branch.name));
         if (details.commits.length > 0) {
           branchCommitsBySegment.set(segId, {
             branchName: info.branch.name,
@@ -934,6 +1381,12 @@ export class GitTracker {
 
     // Collect all commit SHAs referenced by this step so we can batch-hydrate full commit message bodies
     const shasToHydrate = [];
+    if (stepAhead?.commits) {
+      for (const c of stepAhead.commits) shasToHydrate.push(c.sha);
+    }
+    if (stepRawMc?.commits) {
+      for (const c of stepRawMc.commits) shasToHydrate.push(c.shortSha);
+    }
     for (const seg of stepDetail.segments) {
       const ahead = aheadDetailsBySegment.get(seg.id);
       if (ahead?.commits) {
@@ -955,6 +1408,9 @@ export class GitTracker {
       return k ? snapshot.commitBodyCache?.get(k) || null : null;
     };
 
+    let mergedSegmentCount = 0;
+    const activeSegmentBranches = [];
+
     const enrichedSegments = stepDetail.segments.map((seg) => {
       const brMatch = matchedBranches.get(seg.id) || null;
       const rawMc = matchedMergeCommits.get(seg.id)?.mergeCommit || null;
@@ -972,8 +1428,39 @@ export class GitTracker {
           }
         : null;
       const ahead = aheadDetailsBySegment.get(seg.id) || null;
-      const awaitingMerge = isActiveUnmergedBranch(brMatch, ahead, mcMatch, snapshot.baseBranch);
-      const merged = !awaitingMerge && Boolean(mcMatch || (brMatch?.merged && (ahead?.aheadCount || 0) === 0));
+      const compareBase =
+        compareBaseBySegment.get(seg.id) ||
+        this._resolveSegmentCompareBase(seg.id, matchedStepBranches, snapshot.baseBranch);
+      const isMergedIntoTarget = brMatch
+        ? (mergedIntoTargetBySegment.get(seg.id) ?? brMatch.merged)
+        : false;
+      const awaitingMerge = isActiveUnmergedBranch(
+        brMatch,
+        ahead,
+        mcMatch,
+        compareBase,
+        snapshot.baseBranch,
+      );
+      const merged =
+        !awaitingMerge &&
+        Boolean(mcMatch || (isMergedIntoTarget && (ahead?.aheadCount || 0) === 0));
+      const mergedToMain =
+        merged &&
+        Boolean(
+          mcMatch?.onBaseBranch ||
+            (brMatch?.merged && (ahead?.aheadCount || 0) === 0 && !stepBrMatch),
+        );
+      const mergedInto = merged
+        ? mergedToMain
+          ? snapshot.baseBranch || 'main'
+          : stepBrMatch?.branch?.name ||
+            (stepId != null ? buildDefaultStepBranch(stepId) : '')
+        : '';
+      const mergeTarget = compareBase || snapshot.baseBranch || 'main';
+
+      if (merged) mergedSegmentCount += 1;
+      if (awaitingMerge && brMatch?.branch?.name) activeSegmentBranches.push(brMatch.branch.name);
+
       const rawBranchCommits = ahead?.commits || [];
       const branchCommits = rawBranchCommits.map((c) => {
         const info = lookupBodyInfo(c.sha);
@@ -1019,6 +1506,9 @@ export class GitTracker {
           branchName: brMatch ? brMatch.branch.name : null,
           isCurrent: brMatch ? brMatch.branch.isCurrent : false,
           merged,
+          mergedToMain,
+          mergedInto,
+          mergeTarget,
           awaitingMerge,
           aheadCount: ahead ? ahead.aheadCount : 0,
           behindCount: ahead ? ahead.behindCount : 0,
@@ -1032,6 +1522,71 @@ export class GitTracker {
       };
     });
 
+    const stepMcMatch = stepRawMc
+      ? {
+          ...stepRawMc,
+          commits: (stepRawMc.commits || []).map((c) => {
+            const info = lookupBodyInfo(c.shortSha);
+            return {
+              ...c,
+              timestamp: info?.timestamp || stepRawMc.timestamp || 0,
+              body: info?.body || '',
+            };
+          }),
+        }
+      : null;
+    const stepBranchCommits = (stepAhead?.commits || []).map((c) => {
+      const info = lookupBodyInfo(c.sha);
+      const segHit = extractSegmentIdFromMergeSubject(c.subject, segIds);
+      return {
+        sha: c.sha,
+        shortSha: c.shortSha,
+        subject: c.subject,
+        body: info?.body || '',
+        timestamp: c.timestamp,
+        taskIds: extractTaskIdsFromCommitSubject(c.subject, segIds),
+        segmentId: segHit ? segHit.segmentId : null,
+      };
+    });
+    const stepAheadCount = stepAhead ? stepAhead.aheadCount : 0;
+    const stepAwaitingMerge = Boolean(
+      stepBrMatch && stepBrMatch.branch.name !== snapshot.baseBranch && stepAheadCount > 0,
+    );
+    const stepMerged = !stepAwaitingMerge && Boolean(stepMcMatch);
+    const stepGit =
+      stepId != null && (stepBrMatch || stepMcMatch)
+        ? {
+            stepId,
+            expectedBranch: buildDefaultStepBranch(stepId),
+            branchName: stepBrMatch ? stepBrMatch.branch.name : null,
+            isCurrent: stepBrMatch ? stepBrMatch.branch.isCurrent : false,
+            merged: stepMerged,
+            awaitingMerge: stepAwaitingMerge,
+            aheadCount: stepAheadCount,
+            behindCount: stepAhead ? stepAhead.behindCount : 0,
+            headSha: stepBrMatch
+              ? stepBrMatch.branch.shortSha
+              : stepMcMatch
+                ? stepMcMatch.shortSha
+                : '',
+            headSubject: stepBrMatch
+              ? stepBrMatch.branch.subject
+              : stepMcMatch
+                ? stepMcMatch.subject
+                : '',
+            updatedAt: stepBrMatch
+              ? stepBrMatch.branch.timestampMs
+              : stepMcMatch
+                ? stepMcMatch.timestamp
+                : 0,
+            mergedSegmentCount,
+            totalSegmentCount: stepDetail.segments.length,
+            activeSegmentBranches,
+            branchCommits: stepBranchCommits,
+            mergeCommit: stepMcMatch,
+          }
+        : undefined;
+
     return {
       ...stepDetail,
       gitRepo: {
@@ -1040,7 +1595,245 @@ export class GitTracker {
         baseBranch: snapshot.baseBranch,
         headSha: snapshot.headSha,
       },
+      ...(stepGit ? { git: stepGit } : {}),
       segments: enrichedSegments,
     };
   }
+}
+
+function extractStepIdFromNonMergeSubject(subject, validStepIds) {
+  const text = String(subject || '').trim();
+  if (!text) return null;
+  const ccMatch = text.match(/^([a-zA-Z][a-zA-Z0-9_-]*)(?:\(([^)]+)\))?!?\s*[:：]\s*(.*)$/);
+  const scopeText = ccMatch ? (ccMatch[2] || '').trim() : '';
+  if (/^\d+\.\d+(?:\.\d+)?$/.test(scopeText)) return null;
+  const scopeHit = scopeText.match(/^(?:step[-_/]?|步骤\s*)?(\d+)$/i);
+  if (scopeHit) {
+    const stepId = parseInt(scopeHit[1], 10);
+    if (Number.isInteger(stepId) && validStepIds.has(stepId)) {
+      return { stepId };
+    }
+  }
+  const hit = extractStepIdFromMergeSubject(text, validStepIds);
+  if (hit) return { stepId: hit.stepId };
+  return null;
+}
+
+export async function resolveCommitStepContext(
+  workspaceRoot,
+  commit,
+  workspaceData,
+  loadStepDetailFn = null,
+) {
+  if (!commit || !workspaceData?.found || !Array.isArray(workspaceData.steps)) {
+    return null;
+  }
+
+  const segById = new Map();
+  const stepById = new Map();
+  for (const step of workspaceData.steps) {
+    if (typeof step?.id === 'number' && Number.isInteger(step.id)) {
+      stepById.set(step.id, step);
+    }
+    for (const seg of step.segments || []) {
+      if (seg?.id) {
+        segById.set(seg.id, { step, seg });
+      }
+    }
+  }
+  const validStepIds = new Set(stepById.keys());
+  const validSegIds = new Set(segById.keys());
+  if (validStepIds.size === 0 && validSegIds.size === 0) return null;
+
+  const isMerge = Array.isArray(commit.parents) && commit.parents.length > 1;
+  const parsedMergeBody = parseMergeBodyCommits(commit.body || '', validSegIds);
+  const directTaskIds = extractTaskIdsFromCommitSubject(commit.subject || '', validSegIds);
+
+  let kind = null;
+  let segmentId = '';
+  let resolvedStepId = null;
+  let matchedTaskIds = [];
+  let branchName = '';
+
+  if (isMerge) {
+    const segMergeHit = extractSegmentIdFromMergeSubject(commit.subject || '', validSegIds);
+    if (segMergeHit) {
+      kind = 'merge';
+      segmentId = segMergeHit.segmentId;
+    } else {
+      const stepMergeHit = extractStepIdFromMergeSubject(commit.subject || '', validStepIds);
+      if (stepMergeHit) {
+        kind = 'step_merge';
+        resolvedStepId = stepMergeHit.stepId;
+      } else if (parsedMergeBody.commits.length > 0) {
+        // Infer whether this merge combines multiple segments of one major step, or tasks of one segment
+        const segCounts = new Map();
+        const stepCounts = new Map();
+        for (const item of parsedMergeBody.commits) {
+          if (item.segmentId && validSegIds.has(item.segmentId)) {
+            segCounts.set(item.segmentId, (segCounts.get(item.segmentId) || 0) + 1);
+            const sidStep = parseInt(item.segmentId.split('.')[0], 10);
+            if (validStepIds.has(sidStep)) {
+              stepCounts.set(sidStep, (stepCounts.get(sidStep) || 0) + 1);
+            }
+          }
+          for (const tid of item.taskIds || []) {
+            const parts = tid.split('.');
+            if (parts.length === 3) {
+              const sid = `${parts[0]}.${parts[1]}`;
+              if (validSegIds.has(sid)) {
+                segCounts.set(sid, (segCounts.get(sid) || 0) + 1);
+                const sidStep = parseInt(parts[0], 10);
+                if (validStepIds.has(sidStep)) {
+                  stepCounts.set(sidStep, (stepCounts.get(sidStep) || 0) + 1);
+                }
+              }
+            }
+          }
+        }
+        if (segCounts.size > 1 && stepCounts.size === 1) {
+          kind = 'step_merge';
+          resolvedStepId = Array.from(stepCounts.keys())[0];
+        } else {
+          let bestSid = '';
+          let bestCnt = 0;
+          for (const [sid, cnt] of segCounts.entries()) {
+            if (cnt > bestCnt) {
+              bestSid = sid;
+              bestCnt = cnt;
+            }
+          }
+          if (bestSid) {
+            kind = 'merge';
+            segmentId = bestSid;
+          }
+        }
+      }
+    }
+
+    if (segmentId) {
+      const childTaskSet = new Set(directTaskIds);
+      for (const item of parsedMergeBody.commits) {
+        for (const tid of item.taskIds || []) {
+          if (tid.startsWith(`${segmentId}.`)) childTaskSet.add(tid);
+        }
+      }
+      matchedTaskIds = Array.from(childTaskSet);
+    }
+  }
+
+  if (!segmentId && resolvedStepId == null && directTaskIds.length > 0) {
+    kind = 'task';
+    matchedTaskIds = directTaskIds;
+    const firstParts = directTaskIds[0].split('.');
+    segmentId = `${firstParts[0]}.${firstParts[1]}`;
+  }
+
+  if (!segmentId && resolvedStepId == null) {
+    const segHit = extractSegmentIdFromMergeSubject(commit.subject || '', validSegIds);
+    if (segHit) {
+      kind = isMerge ? 'merge' : 'segment';
+      segmentId = segHit.segmentId;
+    } else {
+      const stepHit = extractStepIdFromNonMergeSubject(commit.subject || '', validStepIds);
+      if (stepHit) {
+        kind = isMerge ? 'step_merge' : 'step';
+        resolvedStepId = stepHit.stepId;
+      }
+    }
+  }
+
+  // Also check branch refs on the commit (e.g. step/5.5, goal/5.5, or step/5)
+  for (const r of commit.refs || []) {
+    if (r.type === 'branch' || r.type === 'remote') {
+      const label = r.type === 'remote' ? r.label.replace(/^[^/]+\//, '') : r.label;
+      const brHit = extractSegmentIdFromBranch(label, validSegIds);
+      if (brHit) {
+        if (!branchName) branchName = r.label;
+        if (!segmentId && resolvedStepId == null) {
+          kind = 'branch';
+          segmentId = brHit.segmentId;
+        }
+        continue;
+      }
+      const stepBrHit = extractStepIdFromBranch(label, validStepIds);
+      if (stepBrHit) {
+        if (!branchName) branchName = r.label;
+        if (!segmentId && resolvedStepId == null) {
+          kind = 'step_branch';
+          resolvedStepId = stepBrHit.stepId;
+        }
+      }
+    }
+  }
+
+  // Major-step match (without a single segment)
+  if (!segmentId && resolvedStepId != null && stepById.has(resolvedStepId)) {
+    const step = stepById.get(resolvedStepId);
+    return {
+      kind: kind || 'step',
+      stepId: step.id,
+      stepTitle: step.title || '',
+      stepStatus: step.status || '',
+      stepStatusLabel: step.statusLabel || '',
+      segmentId: '',
+      segmentTitle: '',
+      segmentStatus: '',
+      segmentStatusLabel: '',
+      branchName: branchName || '',
+      tasks: [],
+      mergeBodyCommits: parsedMergeBody.commits,
+    };
+  }
+
+  if (!segmentId || !segById.has(segmentId)) {
+    if (parsedMergeBody.commits.length === 0) return null;
+    const hasAnyTask = parsedMergeBody.commits.some((c) => (c.taskIds || []).length > 0);
+    if (!hasAnyTask) return null;
+    const firstTid = parsedMergeBody.commits.find((c) => c.taskIds?.length)?.taskIds[0] || '';
+    const parts = firstTid.split('.');
+    segmentId = parts.length === 3 ? `${parts[0]}.${parts[1]}` : '';
+    if (!segmentId || !segById.has(segmentId)) return null;
+    kind = 'merge';
+  }
+
+  const { step, seg } = segById.get(segmentId);
+  let tasks = matchedTaskIds.map((id) => ({ id, plan: '', result: '' }));
+
+  if (loadStepDetailFn && workspaceRoot && step?.id != null) {
+    try {
+      const detail = await loadStepDetailFn(workspaceRoot, step.id);
+      const segDetail = detail?.segments?.find((s) => s.id === segmentId);
+      if (segDetail && Array.isArray(segDetail.tasks)) {
+        const byTaskId = new Map(segDetail.tasks.map((t) => [t.id, t]));
+        if (matchedTaskIds.length > 0) {
+          tasks = matchedTaskIds.map((id) => {
+            const found = byTaskId.get(id);
+            return {
+              id,
+              plan: found?.plan || '',
+              result: found?.result || '',
+            };
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: still return segment link without hydrated task prose
+    }
+  }
+
+  return {
+    kind: kind || 'segment',
+    stepId: step.id,
+    stepTitle: step.title || '',
+    stepStatus: step.status || '',
+    stepStatusLabel: step.statusLabel || '',
+    segmentId: seg.id,
+    segmentTitle: seg.title || '',
+    segmentStatus: seg.status || '',
+    segmentStatusLabel: seg.statusLabel || '',
+    branchName: branchName || '',
+    tasks,
+    mergeBodyCommits: parsedMergeBody.commits,
+  };
 }
