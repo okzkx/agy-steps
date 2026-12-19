@@ -299,8 +299,9 @@ export const SessionBindModal: React.FC<SessionBindModalProps> = ({
                 <strong>本段尚未关联专属会话</strong>
                 <span>
                   推荐一键新建专属会话，自动命名并发送{' '}
-                  <code>/branch-execute branch={expectedBranch}</code>（每小步{' '}
-                  <code>{target.segmentId}.K</code> 对应一笔提交）。
+                  <code>/step-work {target.segmentId}</code>（从{' '}
+                  <code>step/{target.stepId}</code> 分叉出 <code>{expectedBranch}</code>，每小步{' '}
+                  <code>{target.segmentId}.K</code> 直接提交）。
                 </span>
               </div>
               <button

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   buildDefaultSegmentBranch,
-  buildMergeChainCommand,
+  buildDefaultStepBranch,
+  buildStepFinishCommand,
   getRunStateLabel,
 } from '../sessionPrompt';
+import type { GitNavigationTarget } from '../git/gitTypes';
 import type {
   GitContextPayload,
   GlobalStats,
@@ -14,6 +16,7 @@ import type {
   SegmentSessionInfo,
   SegmentStatus,
   SessionContextPayload,
+  StepGitSummary,
   StepOverview,
   StepStatus,
 } from '../types';
@@ -60,8 +63,9 @@ interface RoadmapViewProps {
   onOpenSessionManager: (target: SegmentLaunchTarget) => void;
   onSendSegmentToCurrent: (target: SegmentLaunchTarget) => void;
   onFocusBoundSession: (session: SegmentSessionInfo) => void;
-  onCopyMergeChain: (cmd: string, segmentId: string) => void;
+  onCopyStepCommand: (cmd: string, label: string) => void;
   onCloseoutSegment: (target: SegmentCloseoutTarget) => void;
+  onJumpToGit?: (target: Omit<GitNavigationTarget, 'nonce'>) => void;
 }
 
 const SEG_STATUS_CLASS: Record<SegmentStatus, string> = {
@@ -98,8 +102,9 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
   onOpenSessionManager,
   onSendSegmentToCurrent,
   onFocusBoundSession,
-  onCopyMergeChain,
+  onCopyStepCommand,
   onCloseoutSegment,
+  onJumpToGit,
 }) => {
   const [expandedCompletedGroups, setExpandedCompletedGroups] = useState<Record<string, boolean>>(
     {},
@@ -170,13 +175,20 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
 
   const focus = stats.nextFocus;
   const sessionsBySegment = sessionContext?.sessionsBySegment || {};
+  const gitStepsById: Record<number, StepGitSummary> = gitContext?.stepsById || {};
   const gitSegmentsById = gitContext?.segmentsById || {};
   const focusSession: SegmentSessionInfo | null = focus
     ? sessionsBySegment[focus.segmentId] || null
     : null;
+  const focusStepGit: StepGitSummary | null = focus ? gitStepsById[focus.stepId] || null : null;
   const focusGit: SegmentGitSummary | null = focus ? gitSegmentsById[focus.segmentId] || null : null;
   const focusBranch =
     focusGit?.branchName || (focus ? buildDefaultSegmentBranch(focus.segmentId) : '');
+  const focusTargetBranch =
+    focusGit?.mergeTarget ||
+    focusStepGit?.branchName ||
+    gitContext?.baseBranch ||
+    'main';
   const focusTarget: SegmentLaunchTarget | null = focus
     ? {
         stepId: focus.stepId,
@@ -187,6 +199,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
         readmePath: focus.readmeDoc,
         summary: focus.summary,
         branchName: focusGit?.branchName || undefined,
+        stepBranchName: focusStepGit?.branchName || buildDefaultStepBranch(focus.stepId),
         tasks: focus.tasks,
       }
     : null;
@@ -306,33 +319,72 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                 <div className="focus-git-strip">
                   {focusGit.branchName && (
                     <>
-                      <span
-                        className={`git-branch-pill mono ${
+                      <button
+                        type="button"
+                        className={`git-branch-pill is-clickable mono ${
                           focusGit.isCurrent
                             ? 'is-current'
                             : focusGit.merged
                               ? 'is-merged'
                               : 'is-active'
                         }`}
+                        title={`在 Git 页签查看分支 ${focusGit.branchName}`}
+                        onClick={() =>
+                          onJumpToGit?.({
+                            subTab: 'history',
+                            branchName: focusGit.branchName || undefined,
+                            commitHash: focusGit.headSha || undefined,
+                            sourceLabel: `分支 ${focusGit.branchName}`,
+                          })
+                        }
                       >
                         <IconBranch size={10} />
                         {focusGit.branchName}
-                      </span>
+                      </button>
                       <span className="git-state-tag">
                         {focusGit.awaitingMerge
                           ? focusGit.isCurrent
                             ? focusGit.aheadCount > 0
-                              ? `当前分支 · 未合入 ${gitContext.baseBranch || 'main'}`
+                              ? `当前分支 · 未合入 ${focusTargetBranch}`
                               : '当前分支'
-                            : `未合入 ${gitContext.baseBranch || 'main'}`
+                            : `未合入 ${focusTargetBranch}`
                           : focusGit.isCurrent
                             ? '当前分支'
                             : focusGit.merged
-                              ? '已合并'
+                              ? `已合入 ${focusGit.mergedInto || focusTargetBranch}`
                               : '待合并'}
                       </span>
                       {focusGit.aheadCount > 0 && (
-                        <span className="git-ahead-tag mono">+{focusGit.aheadCount} 提交</span>
+                        <button
+                          type="button"
+                          className="git-ahead-tag is-clickable mono"
+                          title={`在 Git 页签查看 ${focusGit.branchName} 相对 ${focusTargetBranch} 的 ${focusGit.aheadCount} 笔提交`}
+                          onClick={() =>
+                            onJumpToGit?.({
+                              subTab: 'history',
+                              branchName: focusGit.branchName || undefined,
+                              commitHash: focusGit.headSha || undefined,
+                              sourceLabel: `分支 ${focusGit.branchName}`,
+                            })
+                          }
+                        >
+                          +{focusGit.aheadCount} 提交
+                        </button>
+                      )}
+                      {focusGit.isCurrent && (gitContext.workingDirtyCount || 0) > 0 && onJumpToGit && (
+                        <button
+                          type="button"
+                          className="git-dirty-jump-tag mono"
+                          title={`在 Git 页签查看当前工作区 ${gitContext.workingDirtyCount} 个本地变更`}
+                          onClick={() =>
+                            onJumpToGit({
+                              subTab: 'changes',
+                              sourceLabel: `工作区变更 (${gitContext.workingDirtyCount})`,
+                            })
+                          }
+                        >
+                          工作区 {gitContext.workingDirtyCount} 改动
+                        </button>
                       )}
                       {focusGit.awaitingMerge &&
                         focusGit.branchName &&
@@ -341,7 +393,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                             <button
                               type="button"
                               className="git-closeout-btn"
-                              title={`执行收官：在 ${focusGit.branchName} 上将文档改为收官状态并运行 /merge-chain 合入 ${gitContext.baseBranch || 'main'}`}
+                              title={`执行 /step-finish ${focus.segmentId}：验收并将 ${focusGit.branchName} 合并回 ${focusTargetBranch}`}
                               onClick={() => {
                                 const focusStep = steps.find((s) => s.id === focus.stepId);
                                 onCloseoutSegment({
@@ -350,6 +402,8 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                                   segmentId: focus.segmentId,
                                   segmentTitle: focus.segmentTitle,
                                   branchName: focusGit.branchName!,
+                                  stepBranchName: focusStepGit?.branchName || undefined,
+                                  targetBranch: focusTargetBranch,
                                   baseBranch: gitContext.baseBranch || 'main',
                                   commitSha: focusGit.headSha,
                                   readmePath: focus.readmeDoc,
@@ -362,39 +416,42 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                               <IconMerge size={10} />
                               <span>收官</span>
                             </button>
-                            {focusGit.headSha && (
-                              <button
-                                type="button"
-                                className="git-copy-mini-btn"
-                                title="仅复制 /merge-chain 命令"
-                                onClick={() =>
-                                  onCopyMergeChain(
-                                    buildMergeChainCommand({
-                                      branchName: focusGit.branchName!,
-                                      commitSha: focusGit.headSha,
-                                      baseBranch: gitContext.baseBranch || 'main',
-                                      segmentId: focus.segmentId,
-                                      segmentTitle: focus.segmentTitle,
-                                    }),
-                                    focus.segmentId,
-                                  )
-                                }
-                              >
-                                <IconCopy size={10} />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="git-copy-mini-btn"
+                              title={`复制 /step-finish ${focus.segmentId} 命令`}
+                              onClick={() =>
+                                onCopyStepCommand(
+                                  buildStepFinishCommand({ segmentId: focus.segmentId }),
+                                  `分段 ${focus.segmentId} 收官命令`,
+                                )
+                              }
+                            >
+                              <IconCopy size={10} />
+                            </button>
                           </>
                         )}
                     </>
                   )}
                   {!focusGit.branchName && focusGit.mergeCommit && (
-                    <span
-                      className="git-merge-pill mono"
-                      title={focusGit.mergeCommit.subject}
+                    <button
+                      type="button"
+                      className={`git-merge-pill mono ${
+                        focusGit.mergedToMain === false ? 'is-step-merged' : ''
+                      }`}
+                      title={`在 Git 页签查看合并提交 ${focusGit.mergeCommit.shortSha}：${focusGit.mergeCommit.subject}`}
+                      onClick={() =>
+                        onJumpToGit?.({
+                          subTab: 'history',
+                          commitHash: focusGit.mergeCommit!.sha || focusGit.mergeCommit!.shortSha,
+                          sourceLabel: `合入 ${focus.segmentId}`,
+                        })
+                      }
                     >
                       <IconMerge size={10} />
-                      merge-chain · {focusGit.mergeCommit.shortSha.slice(0, 7)}
-                    </span>
+                      已合入 {focusGit.mergedInto || gitContext.baseBranch || 'main'} ·{' '}
+                      {focusGit.mergeCommit.shortSha.slice(0, 7)}
+                    </button>
                   )}
                   {focusGit.totalTaskCount > 0 &&
                     (focusGit.matchedTaskCount > 0 || focusGit.branchName) && (
@@ -440,7 +497,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                       type="button"
                       className="btn-subtle-sm"
                       onClick={() => onSendSegmentToCurrent(focusTarget)}
-                      title={`向当前专属会话发送 /branch-execute branch=${focusBranch}（每小步 ${focus.segmentId}.K 对应一笔提交）`}
+                      title={`向当前专属会话发送 /step-work ${focus.segmentId}（分支 ${focusBranch}，每小步 ${focus.segmentId}.K 直接提交）`}
                     >
                       <IconPlay size={11} />
                       发施工指令
@@ -483,7 +540,7 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                       className="btn-subtle-sm btn-session-launch"
                       disabled={launchingSegmentId === focus.segmentId}
                       onClick={() => onLaunchSegmentSession(focusTarget)}
-                      title={`为中步骤 ${focus.segmentId} 新建独立会话并发送 /branch-execute branch=${focusBranch}（每小步 ${focus.segmentId}.K 一提交）`}
+                      title={`为中步骤 ${focus.segmentId} 新建独立会话并发送 /step-work ${focus.segmentId}（从 step/${focus.stepId} 分叉出 ${focusBranch}）`}
                     >
                       <IconPlusChat size={12} />
                       {launchingSegmentId === focus.segmentId ? '开启中…' : '新会话施工'}
@@ -581,16 +638,24 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                 stepSessions[0] ||
                 null;
 
+              const stepGit = gitContext?.isGitRepo ? gitStepsById[step.id] || null : null;
               const stepGitBranches = step.segments
                 .map((seg) => gitSegmentsById[seg.id])
                 .filter((g): g is SegmentGitSummary => Boolean(g?.branchName));
               const primaryGitBranch =
                 stepGitBranches.find((g) => g.isCurrent) ||
-                stepGitBranches.find((g) => !g.merged) ||
+                stepGitBranches.find((g) => g.awaitingMerge || !g.merged) ||
                 null;
               const mergedChainCount = step.segments.reduce(
                 (acc, seg) => acc + (gitSegmentsById[seg.id]?.mergeCommit ? 1 : 0),
                 0,
+              );
+              const stepReadyToMergeMain = Boolean(
+                stepGit?.branchName &&
+                  stepGit.awaitingMerge &&
+                  step.counts.total > 0 &&
+                  step.counts.completed >= step.counts.total &&
+                  stepGit.activeSegmentBranches.length === 0,
               );
 
               return (
@@ -702,6 +767,58 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                             </span>
                           </button>
                         )}
+                        {stepGit?.branchName && (
+                          <button
+                            type="button"
+                            className={`micro-chip chip-branch mono ${
+                              stepGit.isCurrent ? 'is-current' : ''
+                            }`}
+                            title={`大步骤分支 ${stepGit.branchName}${
+                              stepGit.aheadCount > 0
+                                ? `（领先 ${gitContext?.baseBranch || 'main'} +${stepGit.aheadCount} 笔）`
+                                : ''
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'overview');
+                            }}
+                          >
+                            <IconBranch size={10} />
+                            <span>{stepGit.branchName}</span>
+                          </button>
+                        )}
+                        {stepReadyToMergeMain && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-step-ready"
+                            title={`步骤 ${step.id} 全段已完成，可进入详情执行 /step-finish ${step.id} 合并回 ${gitContext?.baseBranch || 'main'}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectStep(step.id, undefined, 'overview');
+                            }}
+                          >
+                            <IconMerge size={10} />
+                            <span>待合入 {gitContext?.baseBranch || 'main'}</span>
+                          </button>
+                        )}
+                        {!stepGit?.branchName && stepGit?.mergeCommit && (
+                          <button
+                            type="button"
+                            className="micro-chip chip-merge mono"
+                            title={`大步骤已合并回 ${gitContext?.baseBranch || 'main'}：${stepGit.mergeCommit.subject}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onJumpToGit?.({
+                                subTab: 'history',
+                                commitHash: stepGit.mergeCommit!.sha || stepGit.mergeCommit!.shortSha,
+                                sourceLabel: `步骤 ${step.id} 合入`,
+                              });
+                            }}
+                          >
+                            <IconMerge size={10} />
+                            <span>已合入 {gitContext?.baseBranch || 'main'}</span>
+                          </button>
+                        )}
                         {primaryGitBranch && (
                           <button
                             type="button"
@@ -722,18 +839,18 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                             <span>{primaryGitBranch.branchName}</span>
                           </button>
                         )}
-                        {mergedChainCount > 0 && (
+                        {mergedChainCount > 0 && !stepGit?.mergeCommit && (
                           <button
                             type="button"
                             className="micro-chip chip-merge mono"
-                            title={`本步已有 ${mergedChainCount} 个分段可追溯到 merge-chain 合并提交`}
+                            title={`本步已有 ${mergedChainCount} 个中步骤可追溯到合并提交`}
                             onClick={(e) => {
                               e.stopPropagation();
                               onSelectStep(step.id, undefined, 'overview');
                             }}
                           >
                             <IconMerge size={10} />
-                            <span>合入 {mergedChainCount}</span>
+                            <span>合入 {mergedChainCount} 段</span>
                           </button>
                         )}
                         {step.docCounts.plan > 0 && (
@@ -786,6 +903,8 @@ export const RoadmapView: React.FC<RoadmapViewProps> = ({
                         )}
                         {designResearchTotal === 0 &&
                           !runningSession &&
+                          !stepGit?.branchName &&
+                          !stepGit?.mergeCommit &&
                           !primaryGitBranch &&
                           mergedChainCount === 0 && (
                             <span className="muted-tiny">点击查看步骤详情</span>

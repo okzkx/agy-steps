@@ -1,4 +1,4 @@
-export type PrimaryTab = 'roadmap' | 'fixes' | 'extensions' | 'docs';
+export type PrimaryTab = 'roadmap' | 'fixes' | 'extensions' | 'docs' | 'git';
 export type StepStatus = 'completed' | 'in_progress' | 'planned';
 export type SegmentStatus =
   | 'completed'
@@ -76,6 +76,7 @@ export interface BranchCommitRef {
   body?: string;
   timestamp: number;
   taskIds: string[];
+  segmentId?: string | null;
 }
 
 export interface MergeCommitItem {
@@ -84,6 +85,7 @@ export interface MergeCommitItem {
   body?: string;
   timestamp?: number;
   taskIds: string[];
+  segmentId?: string | null;
 }
 
 export interface MergeCommitSummary {
@@ -92,10 +94,34 @@ export interface MergeCommitSummary {
   subject: string;
   timestamp: number;
   commitCount: number;
+  onBaseBranch?: boolean;
 }
 
 export interface MergeCommitDetail extends MergeCommitSummary {
   commits: MergeCommitItem[];
+}
+
+export interface StepGitSummary {
+  stepId: number;
+  expectedBranch: string;
+  branchName: string | null;
+  isCurrent: boolean;
+  merged: boolean;
+  awaitingMerge?: boolean;
+  aheadCount: number;
+  behindCount: number;
+  headSha: string;
+  headSubject: string;
+  updatedAt: number;
+  mergedSegmentCount: number;
+  totalSegmentCount: number;
+  activeSegmentBranches: string[];
+  mergeCommit?: MergeCommitSummary | null;
+}
+
+export interface StepGitDetail extends StepGitSummary {
+  branchCommits: BranchCommitRef[];
+  mergeCommit?: MergeCommitDetail | null;
 }
 
 export interface SegmentGitSummary {
@@ -104,6 +130,9 @@ export interface SegmentGitSummary {
   branchName: string | null;
   isCurrent: boolean;
   merged: boolean;
+  mergedToMain?: boolean;
+  mergedInto?: string;
+  mergeTarget?: string;
   awaitingMerge?: boolean;
   aheadCount: number;
   behindCount: number;
@@ -121,6 +150,9 @@ export interface SegmentGitDetail {
   branchName: string | null;
   isCurrent: boolean;
   merged: boolean;
+  mergedToMain?: boolean;
+  mergedInto?: string;
+  mergeTarget?: string;
   awaitingMerge?: boolean;
   aheadCount: number;
   behindCount: number;
@@ -139,6 +171,8 @@ export interface GitContextPayload {
   baseBranch: string;
   headSha: string;
   gitSignature: string;
+  workingDirtyCount?: number;
+  stepsById?: Record<number, StepGitSummary>;
   segmentsById: Record<string, SegmentGitSummary>;
 }
 
@@ -151,7 +185,17 @@ export interface SegmentLaunchTarget {
   readmePath?: string | null;
   summary?: string;
   branchName?: string;
+  stepBranchName?: string;
   tasks?: Array<{ id: string; plan: string }>;
+}
+
+export interface StepLaunchTarget {
+  stepId: number;
+  stepTitle?: string;
+  stepBranchName?: string;
+  readmePath?: string | null;
+  summary?: string;
+  pendingSegments?: Array<{ id: string; title: string }>;
 }
 
 export interface SegmentCloseoutTarget {
@@ -160,12 +204,27 @@ export interface SegmentCloseoutTarget {
   segmentId: string;
   segmentTitle: string;
   branchName: string;
+  stepBranchName?: string;
+  targetBranch?: string;
   baseBranch?: string;
   commitSha?: string;
   readmePath?: string | null;
   stepReadmePath?: string | null;
   roadmapDoc?: string | null;
   planDoc?: string | null;
+}
+
+export interface StepCloseoutTarget {
+  stepId: number;
+  stepTitle?: string;
+  branchName: string;
+  baseBranch?: string;
+  commitSha?: string;
+  stepReadmePath?: string | null;
+  roadmapDoc?: string | null;
+  mergedSegmentCount?: number;
+  totalSegmentCount?: number;
+  activeSegmentBranches?: string[];
 }
 
 export interface WorkspaceEntry {
@@ -194,6 +253,9 @@ export interface MonitorStateInfo {
 
 export interface UiPrefs {
   layoutMode: 'auto' | 'tabs' | 'split';
+  gitDiffMode?: 'unified' | 'split';
+  gitIgnoreWhitespace?: boolean;
+  gitAutoPush?: boolean;
 }
 
 export interface DocRef {
@@ -301,6 +363,7 @@ export interface StepDetail {
     baseBranch: string;
     headSha: string;
   };
+  git?: StepGitDetail;
 }
 
 export interface NextFocusInfo {
@@ -478,6 +541,9 @@ export interface InitialPayload {
   initialSegmentId?: string | null;
   initialDocPath?: string | null;
   initialFilter?: 'all' | StepStatus;
+  initialCommit?: string | null;
+  initialGitSubTab?: 'changes' | 'history' | null;
+  initialFilePath?: string | null;
   workspace: StepsWorkspaceData;
 }
 

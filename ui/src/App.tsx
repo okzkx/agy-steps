@@ -12,6 +12,7 @@ import { ExtensionsView } from './components/ExtensionsView';
 import { FixesView } from './components/FixesView';
 import {
   IconBook,
+  IconBranch,
   IconBug,
   IconRefresh,
   IconRoadmap,
@@ -19,6 +20,8 @@ import {
   IconSpark,
   IconSplit,
 } from './components/Icons';
+import { GitWorkbench } from './git/GitWorkbench';
+import type { GitNavigationTarget } from './git/gitTypes';
 import { RoadmapView } from './components/RoadmapView';
 import { SearchModal } from './components/SearchModal';
 import { SessionBindModal } from './components/SessionBindModal';
@@ -28,6 +31,8 @@ import {
   buildCloseoutPrompt,
   buildConstructionPrompt,
   buildSegmentSessionTitle,
+  buildStepFinishPrompt,
+  buildStepLaunchPrompt,
   extractNewConversationId,
 } from './sessionPrompt';
 import type {
@@ -41,7 +46,9 @@ import type {
   SegmentLaunchTarget,
   SegmentSessionInfo,
   SessionContextPayload,
+  StepCloseoutTarget,
   StepDetail,
+  StepLaunchTarget,
   StepStatus,
   StepsWorkspaceData,
   UiPrefs,
@@ -160,6 +167,10 @@ export default function App() {
   const [selectedStepId, setSelectedStepId] = useState<number | null>(null);
   const [stepSubTab, setStepSubTab] = useState<'overview' | 'docs' | 'readme'>('overview');
   const [focusSegmentId, setFocusSegmentId] = useState<string | null>(null);
+  const [focusTaskId, setFocusTaskId] = useState<string | null>(null);
+  const [focusTaskNonce, setFocusTaskNonce] = useState<number>(0);
+  const [gitNavTarget, setGitNavTarget] = useState<GitNavigationTarget | null>(null);
+  const [gitDirtyCount, setGitDirtyCount] = useState<number>(0);
 
   const [stepDetail, setStepDetail] = useState<StepDetail | null>(null);
   const [stepDetailLoading, setStepDetailLoading] = useState(false);
@@ -223,6 +234,9 @@ export default function App() {
     if (payload.gitContext !== undefined) {
       setGitContext(payload.gitContext || null);
       gitSigRef.current = payload.gitContext?.gitSignature || '';
+      if (typeof payload.gitContext?.workingDirtyCount === 'number') {
+        setGitDirtyCount(payload.gitContext.workingDirtyCount);
+      }
     }
     if (payload.monitorState?.stepsSignature) {
       monitorSigRef.current = payload.monitorState.stepsSignature;
@@ -230,6 +244,14 @@ export default function App() {
     lastAutoSigRef.current = buildAutoSig(payload.activeRoot, payload.resolution);
 
     if (payload.initialTab) setPrimaryTab(payload.initialTab);
+    if (payload.initialCommit || payload.initialGitSubTab) {
+      setGitNavTarget({
+        nonce: Date.now(),
+        subTab: payload.initialCommit ? 'history' : payload.initialGitSubTab || 'history',
+        commitHash: payload.initialCommit || undefined,
+        filePath: payload.initialFilePath || undefined,
+      });
+    }
     if (payload.initialFilter) setRoadmapFilter(payload.initialFilter);
     if (payload.initialStepId != null) {
       setSelectedStepId(payload.initialStepId);
@@ -408,6 +430,9 @@ export default function App() {
         if (res.gitContext !== undefined) {
           setGitContext(res.gitContext || null);
           gitSigRef.current = res.gitContext?.gitSignature || '';
+          if (typeof res.gitContext?.workingDirtyCount === 'number') {
+            setGitDirtyCount(res.gitContext.workingDirtyCount);
+          }
         }
         if (res.workspaces) setWorkspaces(res.workspaces);
         if (res.suggestedScanDir) setSuggestedScanDir(res.suggestedScanDir);
@@ -482,10 +507,15 @@ export default function App() {
           }
 
           let gitChanged = false;
-          if (probe.gitContext && probe.gitContext.gitSignature !== gitSigRef.current) {
-            gitChanged = Boolean(gitSigRef.current);
-            gitSigRef.current = probe.gitContext.gitSignature;
-            setGitContext(probe.gitContext);
+          if (probe.gitContext) {
+            if (typeof probe.gitContext.workingDirtyCount === 'number') {
+              setGitDirtyCount(probe.gitContext.workingDirtyCount);
+            }
+            if (probe.gitContext.gitSignature !== gitSigRef.current) {
+              gitChanged = Boolean(gitSigRef.current);
+              gitSigRef.current = probe.gitContext.gitSignature;
+              setGitContext(probe.gitContext);
+            }
           }
 
           const autoSig = buildAutoSig(probe.activeRoot, probe.resolution);
@@ -579,18 +609,82 @@ export default function App() {
   }, []);
 
   const handleSelectStep = useCallback(
-    (stepId: number, segId?: string, subTab: 'overview' | 'docs' | 'readme' = 'overview') => {
+    (
+      stepId: number,
+      segId?: string,
+      subTab: 'overview' | 'docs' | 'readme' = 'overview',
+      taskId?: string,
+    ) => {
       setPrimaryTab('roadmap');
       setSelectedStepId(stepId);
       setStepSubTab(subTab);
       setFocusSegmentId(segId || null);
-      if (!isSplitMode) {
-        setDocStack([]);
-      } else {
-        setDocStack([]);
+      setFocusTaskId(taskId || null);
+      if (taskId) {
+        setFocusTaskNonce((n) => n + 1);
+      }
+      setDocStack([]);
+    },
+    [],
+  );
+
+  const handleJumpToGit = useCallback(
+    (target: Omit<GitNavigationTarget, 'nonce'>) => {
+      setGitNavTarget({ ...target, nonce: Date.now() + Math.random() });
+      setPrimaryTab('git');
+      if (!isSplitMode) setDocStack([]);
+      if (target.sourceLabel) {
+        showToast(`已在 Git 页签定位：${target.sourceLabel}`);
       }
     },
-    [isSplitMode],
+    [isSplitMode, showToast],
+  );
+
+  const handleJumpFromGitToTask = useCallback(
+    (stepId: number, segmentId?: string, taskId?: string) => {
+      const cleanSeg = (segmentId || '').trim();
+      handleSelectStep(stepId, cleanSeg || undefined, 'overview', taskId);
+      showToast(
+        taskId && cleanSeg
+          ? `已跳转任务单：小步 ${taskId}（分段 ${cleanSeg}）`
+          : cleanSeg
+            ? `已跳转任务单：步骤 ${stepId} · 分段 ${cleanSeg}`
+            : `已跳转任务单：步骤 ${stepId}`,
+      );
+    },
+    [handleSelectStep, showToast],
+  );
+
+  const handleSaveGitPrefs = useCallback(
+    (patch: Partial<UiPrefs>) => {
+      setUiPrefs((prev) => ({ ...prev, ...patch }));
+      callServerTool('steps_save_prefs', patch).catch(() => {});
+    },
+    [callServerTool],
+  );
+
+  const handleOpenNativeFileUri = useCallback(
+    async (fileUri: string) => {
+      if (!app || !fileUri) {
+        showToast('当前视图不支持直接打开文件标签页');
+        return;
+      }
+      try {
+        const res = await app.request(
+          {
+            method: 'com.google.antigravity/toggle-aux-pane',
+            params: { tabType: 'fileView', uri: fileUri },
+          },
+          ToggleAuxPaneResultSchema,
+        );
+        if (res?.isError) {
+          showToast('当前视图不支持直接打开文件标签页');
+        }
+      } catch {
+        showToast('当前视图不支持直接打开文件标签页');
+      }
+    },
+    [app, showToast],
   );
 
   const handleLoadLocalAsset = useCallback(
@@ -838,7 +932,7 @@ export default function App() {
     (sha: string, label: string) => {
       const text = sha.trim();
       if (!text) return;
-      const done = () => showToast(`已复制 ${label} 提交 ${text}（可用于 /merge-chain）`);
+      const done = () => showToast(`已复制 ${label} 提交 ${text}`);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard
           .writeText(text)
@@ -865,11 +959,11 @@ export default function App() {
     [showToast],
   );
 
-  const handleCopyMergeChain = useCallback(
-    (cmd: string, segmentId: string) => {
+  const handleCopyStepCommand = useCallback(
+    (cmd: string, label: string) => {
       const text = cmd.trim();
       if (!text) return;
-      const done = () => showToast(`已复制分段 ${segmentId} 的 /merge-chain 合入命令`);
+      const done = () => showToast(`已复制 ${label}：${text}`);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard
           .writeText(text)
@@ -907,7 +1001,7 @@ export default function App() {
             role: 'user',
             content: [{ type: 'text', text: prompt }],
           });
-          showToast(`已发送 ${target.segmentId} 收官指令（流转收官文档并执行 /merge-chain）`);
+          showToast(`已发送 ${target.segmentId} 收官指令（/step-finish ${target.segmentId}）`);
           return;
         } catch {
           // Fall through to clipboard fallback
@@ -915,7 +1009,7 @@ export default function App() {
       }
 
       if (previewBridge) {
-        showToast(`已发送 ${target.segmentId} 收官指令（流转收官文档并执行 /merge-chain）`);
+        showToast(`已发送 ${target.segmentId} 收官指令（/step-finish ${target.segmentId}）`);
         return;
       }
 
@@ -924,9 +1018,81 @@ export default function App() {
         navigator.clipboard
           .writeText(prompt)
           .then(() => showToast(fallbackMsg))
-          .catch(() => showToast(`请在对话中发送 /merge-chain --source ${target.branchName}`));
+          .catch(() => showToast(`请在对话中发送 /step-finish ${target.segmentId}`));
       } else {
-        showToast(`请在对话中发送 /merge-chain --source ${target.branchName}`);
+        showToast(`请在对话中发送 /step-finish ${target.segmentId}`);
+      }
+    },
+    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+  );
+
+  const handleStartStep = useCallback(
+    async (target: StepLaunchTarget) => {
+      const prompt = buildStepLaunchPrompt(target);
+      const sameProject = sessionContext?.workspaceMatchesCurrent !== false;
+
+      if (app && canMessage && sameProject) {
+        try {
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+          });
+          showToast(`已发送步骤 ${target.stepId} 启动指令（/step-work ${target.stepId}）`);
+          return;
+        } catch {
+          // Fall through to clipboard fallback
+        }
+      }
+
+      if (previewBridge) {
+        showToast(`已发送步骤 ${target.stepId} 启动指令（/step-work ${target.stepId}）`);
+        return;
+      }
+
+      const fallbackMsg = `已复制步骤 ${target.stepId} 启动指令，请在目标工程会话粘贴发送`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(prompt)
+          .then(() => showToast(fallbackMsg))
+          .catch(() => showToast(`请在对话中发送 /step-work ${target.stepId}`));
+      } else {
+        showToast(`请在对话中发送 /step-work ${target.stepId}`);
+      }
+    },
+    [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
+  );
+
+  const handleCloseoutStep = useCallback(
+    async (target: StepCloseoutTarget) => {
+      const prompt = buildStepFinishPrompt(target);
+      const sameProject = sessionContext?.workspaceMatchesCurrent !== false;
+
+      if (app && canMessage && sameProject) {
+        try {
+          await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: prompt }],
+          });
+          showToast(`已发送步骤 ${target.stepId} 整步收官指令（/step-finish ${target.stepId}）`);
+          return;
+        } catch {
+          // Fall through to clipboard fallback
+        }
+      }
+
+      if (previewBridge) {
+        showToast(`已发送步骤 ${target.stepId} 整步收官指令（/step-finish ${target.stepId}）`);
+        return;
+      }
+
+      const fallbackMsg = `已复制步骤 ${target.stepId} 整步收官指令，请在目标工程会话粘贴发送`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(prompt)
+          .then(() => showToast(fallbackMsg))
+          .catch(() => showToast(`请在对话中发送 /step-finish ${target.stepId}`));
+      } else {
+        showToast(`请在对话中发送 /step-finish ${target.stepId}`);
       }
     },
     [app, canMessage, previewBridge, sessionContext?.workspaceMatchesCurrent, showToast],
@@ -1082,6 +1248,7 @@ export default function App() {
           readmePath: target.readmePath,
           summary: target.summary,
           branchName: target.branchName,
+          stepBranchName: target.stepBranchName,
           tasks: target.tasks,
           prompt,
           previousConversationId: replaceExisting ? existing?.conversationId : undefined,
@@ -1280,8 +1447,9 @@ export default function App() {
           onOpenSessionManager={handleOpenSessionManager}
           onSendSegmentToCurrent={handleSendSegmentToCurrent}
           onFocusBoundSession={handleFocusBoundSession}
-          onCopyMergeChain={handleCopyMergeChain}
+          onCopyStepCommand={handleCopyStepCommand}
           onCloseoutSegment={handleCloseoutSegment}
+          onJumpToGit={handleJumpToGit}
         />
       );
     }
@@ -1394,6 +1562,21 @@ export default function App() {
             <IconBook size={13} />
             <span>设计调研</span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={primaryTab === 'git'}
+            className={`tab-pill ${primaryTab === 'git' ? 'is-active' : ''}`}
+            onClick={() => {
+              setPrimaryTab('git');
+              if (!isSplitMode) setDocStack([]);
+            }}
+          >
+            <IconBranch size={13} />
+            <span>Git</span>
+            {gitDirtyCount > 0 && <span className="tab-badge mono">{gitDirtyCount}</span>}
+          </button>
         </div>
 
         <div className="tab-strip-right">
@@ -1491,7 +1674,34 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="pane-body">
-        {isSplitMode ? (
+        {primaryTab === 'git' ? (
+          <GitWorkbench
+            activeRoot={activeRoot}
+            workspace={workspace}
+            gitContext={gitContext}
+            currentStepDetail={stepDetail}
+            uiPrefs={uiPrefs}
+            viewportWidth={viewportWidth}
+            canAttachContext={canAttach}
+            canSendMessage={canMessage}
+            canOpenFile={canAttach || canMessage}
+            navigationTarget={gitNavTarget}
+            callServerTool={callServerTool}
+            onJumpToTask={handleJumpFromGitToTask}
+            onGitMutated={() => {
+              void reloadWorkspace(activeRootRef.current || undefined, {
+                manual: manualLockRef.current,
+                silent: true,
+              });
+            }}
+            onDirtyCountChange={setGitDirtyCount}
+            onOpenNativeFileUri={handleOpenNativeFileUri}
+            onAttachContext={handleAttachContext}
+            onSendMessage={handleSendMessage}
+            onSaveGitPrefs={handleSaveGitPrefs}
+            onToast={showToast}
+          />
+        ) : isSplitMode ? (
           <div className="split-layout">
             <div className="split-sidebar" style={{ width: `${splitLeftWidth}px` }}>
               {renderPrimaryPane()}
@@ -1525,6 +1735,9 @@ export default function App() {
                   error={stepDetailError}
                   initialSubTab={stepSubTab}
                   focusSegmentId={focusSegmentId}
+                  focusTaskId={focusTaskId}
+                  focusTaskNonce={focusTaskNonce}
+                  workingDirtyCount={gitDirtyCount}
                   showBackButton={false}
                   sessionContext={sessionContext}
                   launchingSegmentId={launchingSegmentId}
@@ -1542,8 +1755,11 @@ export default function App() {
                   onFocusBoundSession={handleFocusBoundSession}
                   onTogglePinSession={handleTogglePinSession}
                   onCopyCommitSha={handleCopyCommitSha}
-                  onCopyMergeChain={handleCopyMergeChain}
+                  onCopyStepCommand={handleCopyStepCommand}
                   onCloseoutSegment={handleCloseoutSegment}
+                  onStartStep={handleStartStep}
+                  onCloseoutStep={handleCloseoutStep}
+                  onJumpToGit={handleJumpToGit}
                 />
               )}
             </div>
@@ -1575,6 +1791,9 @@ export default function App() {
             error={stepDetailError}
             initialSubTab={stepSubTab}
             focusSegmentId={focusSegmentId}
+            focusTaskId={focusTaskId}
+            focusTaskNonce={focusTaskNonce}
+            workingDirtyCount={gitDirtyCount}
             showBackButton={true}
             sessionContext={sessionContext}
             launchingSegmentId={launchingSegmentId}
@@ -1595,8 +1814,11 @@ export default function App() {
             onFocusBoundSession={handleFocusBoundSession}
             onTogglePinSession={handleTogglePinSession}
             onCopyCommitSha={handleCopyCommitSha}
-            onCopyMergeChain={handleCopyMergeChain}
+            onCopyStepCommand={handleCopyStepCommand}
             onCloseoutSegment={handleCloseoutSegment}
+            onStartStep={handleStartStep}
+            onCloseoutStep={handleCloseoutStep}
+            onJumpToGit={handleJumpToGit}
           />
         ) : (
           renderPrimaryPane()

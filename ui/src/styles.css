@@ -1,6 +1,7 @@
 :root {
   --bg-canvas: var(--color-background-primary, #ffffff);
   --bg-surface: var(--color-background-secondary, #f7f8fa);
+  --bg-rail: var(--color-background-secondary, #f6f7f9);
   --bg-elevated: var(--color-background-tertiary, #eef0f4);
   --bg-hover: color-mix(in srgb, var(--fg-primary) 4.5%, transparent);
   --bg-selected: color-mix(in srgb, var(--accent) 9%, transparent);
@@ -14,6 +15,56 @@
 
   --accent: var(--color-text-info, #2563eb);
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --danger: var(--color-text-danger, #dc2626);
+  --danger-soft: rgba(220, 38, 38, 0.12);
+
+  /* Git & Diff semantic tokens (Light mode defaults) */
+  --git-add: #059669;
+  --git-add-bg: rgba(16, 185, 129, 0.12);
+  --git-add-gutter: rgba(16, 185, 129, 0.2);
+  --git-add-word: rgba(16, 185, 129, 0.32);
+
+  --git-del: #e11d48;
+  --git-del-bg: rgba(225, 29, 72, 0.1);
+  --git-del-gutter: rgba(225, 29, 72, 0.18);
+  --git-del-word: rgba(225, 29, 72, 0.28);
+
+  --git-mod: #d97706;
+  --git-rename: #2563eb;
+  --git-untracked: #7c3aed;
+  --git-hunk-bg: rgba(37, 99, 235, 0.07);
+  --git-hunk-fg: #1d4ed8;
+
+  /* Commit graph lanes (Light) */
+  --lane-0: #ca8a04;
+  --lane-1: #e11d48;
+  --lane-2: #ea580c;
+  --lane-3: #2563eb;
+  --lane-4: #0d9488;
+  --lane-5: #7c3aed;
+  --lane-6: #65a30d;
+  --lane-7: #db2777;
+
+  /* Ref badge accents (Light) */
+  --ref-current-bg: color-mix(in srgb, #eab308 18%, var(--bg-canvas));
+  --ref-current-border: color-mix(in srgb, #ca8a04 65%, transparent);
+  --ref-current-fg: #78350f;
+  --ref-remote-bg: color-mix(in srgb, #ea580c 11%, var(--bg-canvas));
+  --ref-remote-border: color-mix(in srgb, #ea580c 52%, transparent);
+  --ref-remote-fg: #9a3412;
+
+  /* File Tree folder & status square badges (Light) */
+  --tree-folder: #d99b26;
+  --badge-add-bg: #16a34a;
+  --badge-add-fg: #ffffff;
+  --badge-mod-bg: #e09f1f;
+  --badge-mod-fg: #ffffff;
+  --badge-del-bg: #dc2626;
+  --badge-del-fg: #ffffff;
+  --badge-rename-bg: #2563eb;
+  --badge-rename-fg: #ffffff;
+  --badge-conflict-bg: #b91c1c;
+  --badge-conflict-fg: #ffffff;
 
   /* Semantic engineering status palette */
   --st-done: #15803d;
@@ -60,6 +111,7 @@
 :root[data-theme="dark"] {
   --bg-canvas: var(--color-background-primary, #131519);
   --bg-surface: var(--color-background-secondary, #1a1d23);
+  --bg-rail: var(--color-background-secondary, #1a1d23);
   --bg-elevated: var(--color-background-tertiary, #22262f);
   --bg-hover: color-mix(in srgb, var(--fg-primary) 6%, transparent);
   --bg-selected: color-mix(in srgb, var(--accent) 16%, transparent);
@@ -71,6 +123,51 @@
   --border: var(--color-border-primary, #282d37);
   --border-subtle: var(--color-border-secondary, #20242d);
   --accent: var(--color-text-info, #60a5fa);
+  --danger: var(--color-text-danger, #f87171);
+
+  --git-add: #34d399;
+  --git-add-bg: rgba(16, 185, 129, 0.14);
+  --git-add-gutter: rgba(16, 185, 129, 0.24);
+  --git-add-word: rgba(52, 211, 153, 0.34);
+
+  --git-del: #fb7185;
+  --git-del-bg: rgba(244, 63, 94, 0.14);
+  --git-del-gutter: rgba(244, 63, 94, 0.24);
+  --git-del-word: rgba(251, 113, 133, 0.34);
+
+  --git-mod: #fbbf24;
+  --git-rename: #60a5fa;
+  --git-untracked: #a78bfa;
+  --git-hunk-bg: rgba(96, 165, 250, 0.1);
+  --git-hunk-fg: #93c5fd;
+
+  --lane-0: #f2c94c;
+  --lane-1: #f25f6d;
+  --lane-2: #f59e0b;
+  --lane-3: #60a5fa;
+  --lane-4: #2dd4bf;
+  --lane-5: #a78bfa;
+  --lane-6: #a3e635;
+  --lane-7: #f472b6;
+
+  --ref-current-bg: rgba(242, 201, 76, 0.16);
+  --ref-current-border: rgba(242, 201, 76, 0.62);
+  --ref-current-fg: #fde68a;
+  --ref-remote-bg: rgba(245, 158, 11, 0.12);
+  --ref-remote-border: rgba(245, 158, 11, 0.55);
+  --ref-remote-fg: #fdba74;
+
+  --tree-folder: #e3b341;
+  --badge-add-bg: #22c55e;
+  --badge-add-fg: #052e16;
+  --badge-mod-bg: #eab308;
+  --badge-mod-fg: #1c1403;
+  --badge-del-bg: #ef4444;
+  --badge-del-fg: #ffffff;
+  --badge-rename-bg: #3b82f6;
+  --badge-rename-fg: #ffffff;
+  --badge-conflict-bg: #f43f5e;
+  --badge-conflict-fg: #ffffff;
 
   --st-done: #4ade80;
   --st-done-bg: color-mix(in srgb, #4ade80 15%, transparent);
@@ -1370,6 +1467,31 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.section-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.step-start-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--st-active) 42%, var(--border));
+  background: var(--st-active-bg);
+  color: var(--st-active);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.12s ease;
+}
+.step-start-btn:hover {
+  filter: brightness(0.95);
 }
 .section-heading {
   margin: 0;
@@ -3451,6 +3573,15 @@ textarea {
   color: var(--st-done);
   border: 1px solid color-mix(in srgb, var(--st-done) 30%, var(--border));
 }
+.micro-chip.chip-step-ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--st-active-bg);
+  color: var(--st-active);
+  border: 1px solid color-mix(in srgb, var(--st-active) 38%, var(--border));
+  font-weight: 600;
+}
 
 .git-merge-pill {
   display: inline-flex;
@@ -3465,6 +3596,11 @@ textarea {
   border: 1px solid color-mix(in srgb, var(--st-done) 38%, var(--border));
   cursor: pointer;
   flex-shrink: 0;
+}
+.git-merge-pill.is-step-merged {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
 .git-merge-pill:hover {
   filter: brightness(0.95);
@@ -3508,6 +3644,14 @@ textarea {
 }
 .git-closeout-btn:hover {
   filter: brightness(0.92);
+}
+.git-closeout-btn.is-warn {
+  border-color: color-mix(in srgb, var(--st-active) 48%, var(--border));
+  background: var(--st-active-bg);
+  color: var(--st-active);
+}
+.git-closeout-btn.is-warn:hover {
+  filter: brightness(0.95);
 }
 .git-copy-mini-btn {
   display: inline-flex;
@@ -3581,6 +3725,37 @@ textarea {
   background: var(--st-done-bg);
   color: var(--st-done);
   border-color: color-mix(in srgb, var(--st-done) 30%, var(--border));
+}
+.seg-git-mini.is-step-merge {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+}
+
+.step-git-bar {
+  margin-bottom: 10px;
+}
+.step-git-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+.git-commit-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.git-commit-seg-btn:hover {
+  filter: brightness(0.94);
 }
 
 .seg-git-bar {
@@ -3848,4 +4023,128 @@ textarea {
 }
 .git-commit-body li {
   margin: 2px 0;
+}
+
+
+/* ==========================================================================
+   Steps <-> Git Interactive Jump Buttons & Task Focus Highlight
+   ========================================================================== */
+
+.git-branch-pill.is-clickable,
+.git-ahead-tag.is-clickable {
+  cursor: pointer;
+  transition: filter 0.12s, border-color 0.12s, transform 0.1s;
+}
+
+.git-branch-pill.is-clickable:hover,
+.git-ahead-tag.is-clickable:hover {
+  filter: brightness(0.94);
+  border-color: var(--accent);
+}
+
+:root[data-theme="dark"] .git-branch-pill.is-clickable:hover,
+:root[data-theme="dark"] .git-ahead-tag.is-clickable:hover {
+  filter: brightness(1.16);
+}
+
+.git-dirty-jump-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--st-active) 42%, transparent);
+  background: var(--st-active-bg);
+  color: var(--st-active);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.git-dirty-jump-tag:hover {
+  border-color: var(--st-active);
+  filter: brightness(0.96);
+}
+
+.task-commit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.task-git-jump-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.task-git-jump-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.commit-msg-sha.is-clickable {
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: var(--bg-canvas);
+  color: var(--accent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  cursor: pointer;
+  font-size: 11px;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.commit-msg-sha.is-clickable:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.commit-msg-git-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s;
+}
+
+.commit-msg-git-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.task-row.is-task-focused {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-canvas));
+  animation: taskFocusPulse 1.4s ease-out 1;
+}
+
+@keyframes taskFocusPulse {
+  0% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
 }

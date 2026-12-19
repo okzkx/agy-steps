@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { renderMarkdownSafe } from '../markdown';
 import {
   buildDefaultSegmentBranch,
-  buildMergeChainCommand,
+  buildDefaultStepBranch,
+  buildStepFinishCommand,
   formatRelativeTime,
   getRunStateLabel,
 } from '../sessionPrompt';
+import type { GitNavigationTarget } from '../git/gitTypes';
 import type {
   DocCategory,
   DocRef,
@@ -15,7 +17,9 @@ import type {
   SegmentSessionInfo,
   SegmentStatus,
   SessionContextPayload,
+  StepCloseoutTarget,
   StepDetail,
+  StepLaunchTarget,
 } from '../types';
 import {
   IconArrowLeft,
@@ -43,6 +47,9 @@ interface StepDetailViewProps {
   error: string;
   initialSubTab?: 'overview' | 'docs' | 'readme';
   focusSegmentId?: string | null;
+  focusTaskId?: string | null;
+  focusTaskNonce?: number;
+  workingDirtyCount?: number;
   showBackButton: boolean;
   sessionContext: SessionContextPayload | null;
   launchingSegmentId: string | null;
@@ -60,8 +67,11 @@ interface StepDetailViewProps {
   onFocusBoundSession: (session: SegmentSessionInfo) => void;
   onTogglePinSession: (session: SegmentSessionInfo, nextPinned: boolean) => void;
   onCopyCommitSha: (sha: string, label: string) => void;
-  onCopyMergeChain: (cmd: string, segmentId: string) => void;
+  onCopyStepCommand: (cmd: string, label: string) => void;
   onCloseoutSegment: (target: SegmentCloseoutTarget) => void;
+  onStartStep: (target: StepLaunchTarget) => void;
+  onCloseoutStep: (target: StepCloseoutTarget) => void;
+  onJumpToGit?: (target: Omit<GitNavigationTarget, 'nonce'>) => void;
 }
 
 const DOC_GROUP_META: Array<{ key: DocCategory; label: string; badge: string }> = [
@@ -82,6 +92,9 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   error,
   initialSubTab = 'overview',
   focusSegmentId,
+  focusTaskId = null,
+  focusTaskNonce = 0,
+  workingDirtyCount = 0,
   showBackButton,
   sessionContext,
   launchingSegmentId,
@@ -99,22 +112,29 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
   onFocusBoundSession,
   onTogglePinSession,
   onCopyCommitSha,
-  onCopyMergeChain,
+  onCopyStepCommand,
   onCloseoutSegment,
+  onStartStep,
+  onCloseoutStep,
+  onJumpToGit,
 }) => {
   const [subTab, setSubTab] = useState<'overview' | 'docs' | 'readme'>(initialSubTab);
   const [segFilter, setSegFilter] = useState<'all' | 'pending' | 'done'>('all');
   const [expandedSegId, setExpandedSegId] = useState<string | null>(focusSegmentId || null);
   const [expandedBranchSegId, setExpandedBranchSegId] = useState<string | null>(null);
+  const [expandedStepCommits, setExpandedStepCommits] = useState<boolean>(false);
   const [expandedTaskCommits, setExpandedTaskCommits] = useState<Record<string, boolean>>({});
   const [expandedBranchCommitKeys, setExpandedBranchCommitKeys] = useState<Record<string, boolean>>({});
   const [proseMode, setProseMode] = useState<'plan' | 'result'>('plan');
   const [proseExpanded, setProseExpanded] = useState<boolean>(false);
   const focusedRef = useRef<HTMLDivElement>(null);
+  const focusedTaskRef = useRef<HTMLDivElement>(null);
+  const [highlightedTaskId, setHighlightedTaskId] = useState<string | null>(null);
 
   useEffect(() => {
     setProseExpanded(false);
     setExpandedBranchSegId(null);
+    setExpandedStepCommits(false);
     setExpandedTaskCommits({});
     setExpandedBranchCommitKeys({});
   }, [step?.id]);
@@ -136,15 +156,41 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
       setExpandedSegId(focusSegmentId);
       setSegFilter('all');
       setTimeout(() => {
-        focusedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 80);
+        if (focusTaskId && focusedTaskRef.current) {
+          focusedTaskRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          focusedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 90);
     } else if (step) {
       const firstOpen = step.segments.find(
         (s) => s.status === 'in_progress' || s.status === 'planned',
       );
       setExpandedSegId(firstOpen ? firstOpen.id : null);
     }
-  }, [step?.id, focusSegmentId]);
+  }, [step?.id, focusSegmentId, focusTaskId, focusTaskNonce]);
+
+  useEffect(() => {
+    if (!focusTaskId) {
+      setHighlightedTaskId(null);
+      return;
+    }
+    setHighlightedTaskId(focusTaskId);
+    const raf = window.requestAnimationFrame(() => {
+      focusedTaskRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    const timer = window.setTimeout(() => {
+      focusedTaskRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedTaskId((cur) => (cur === focusTaskId ? null : cur));
+    }, 3800);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [focusTaskId, focusTaskNonce, step?.id, expandedSegId]);
 
   const filteredSegments = useMemo(() => {
     if (!step) return [];
@@ -220,6 +266,13 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
     );
     const logDocs = seg.docs.filter((d) => d.category === 'log');
     const expectedBranch = segGit?.branchName || buildDefaultSegmentBranch(seg.id);
+    const segTargetBranch =
+      segGit?.mergeTarget || step.git?.branchName || step.gitRepo?.baseBranch || 'main';
+    const segMergedIntoLabel =
+      segGit?.mergedInto ||
+      (segGit?.mergedToMain === false
+        ? step.git?.branchName || buildDefaultStepBranch(step.id)
+        : step.gitRepo?.baseBranch || 'main');
 
     const segTarget: SegmentLaunchTarget = {
       stepId: step.id,
@@ -230,6 +283,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
       readmePath: seg.readmePath,
       summary: seg.summary,
       branchName: segGit?.branchName || undefined,
+      stepBranchName: step.git?.branchName || buildDefaultStepBranch(step.id),
       tasks: seg.tasks.map((t) => ({ id: t.id, plan: t.plan })),
     };
 
@@ -305,13 +359,19 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
           )}
           {!(segGit?.branchName && (segGit.isCurrent || !segGit.merged)) && mergeCommit && (
             <span
-              className="seg-git-mini is-merge mono"
-              title={`merge-chain 合并提交 ${mergeCommit.shortSha}${
-                mergeCommit.commitCount > 0 ? `（合入 ${mergeCommit.commitCount} 笔）` : ''
-              }：${mergeCommit.subject}`}
+              className={`seg-git-mini mono ${
+                segGit?.mergedToMain === false ? 'is-step-merge' : 'is-merge'
+              }`}
+              title={`已合入 ${segMergedIntoLabel}（${mergeCommit.shortSha}${
+                mergeCommit.commitCount > 0 ? `，合入 ${mergeCommit.commitCount} 笔` : ''
+              }）：${mergeCommit.subject}`}
             >
               <IconMerge size={10} />
-              <span>{mergeCommit.shortSha.slice(0, 7)}</span>
+              <span>
+                {segGit?.mergedToMain === false
+                  ? segMergedIntoLabel
+                  : mergeCommit.shortSha.slice(0, 7)}
+              </span>
             </span>
           )}
           {!(segGit?.branchName && (segGit.isCurrent || !segGit.merged)) &&
@@ -414,7 +474,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                       type="button"
                       className="chip-action chip-run"
                       onClick={() => onSendSegmentToCurrent(segTarget)}
-                      title={`在当前专属会话中发送 /branch-execute branch=${expectedBranch}（每小步 ${seg.id}.K 对应一笔提交）`}
+                      title={`在当前专属会话中发送 /step-work ${seg.id}（分支 ${expectedBranch}，每小步 ${seg.id}.K 直接提交）`}
                     >
                       <IconPlay size={11} /> 发施工指令
                     </button>
@@ -480,19 +540,30 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                   <div className="seg-git-left">
                     {segGit.branchName && (
                       <>
-                        <span
-                          className={`git-branch-pill mono ${
+                        <button
+                          type="button"
+                          className={`git-branch-pill is-clickable mono ${
                             segGit.isCurrent
                               ? 'is-current'
                               : segGit.merged
                                 ? 'is-merged'
                                 : 'is-active'
                           }`}
-                          title={`中步骤 ${seg.id} 非主干分支：${segGit.branchName}`}
+                          title={`在 Git 页签查看分支 ${segGit.branchName}${
+                            segGit.headSha ? ` (${segGit.headSha})` : ''
+                          }`}
+                          onClick={() =>
+                            onJumpToGit?.({
+                              subTab: 'history',
+                              branchName: segGit.branchName || undefined,
+                              commitHash: segGit.headSha || undefined,
+                              sourceLabel: `分支 ${segGit.branchName}`,
+                            })
+                          }
                         >
                           <IconBranch size={11} />
                           {segGit.branchName}
-                        </span>
+                        </button>
                         <span
                           className={`git-state-tag ${
                             segGit.isCurrent
@@ -505,22 +576,46 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                           {segGit.awaitingMerge
                             ? segGit.isCurrent
                               ? segGit.aheadCount > 0
-                                ? `当前分支 · 未合入 ${step.gitRepo?.baseBranch || 'main'}`
+                                ? `当前分支 · 未合入 ${segTargetBranch}`
                                 : '当前分支'
-                              : `未合入 ${step.gitRepo?.baseBranch || 'main'}`
+                              : `未合入 ${segTargetBranch}`
                             : segGit.isCurrent
                               ? '当前分支'
                               : segGit.merged
-                                ? '已合并'
+                                ? `已合入 ${segMergedIntoLabel}`
                                 : '待合并'}
                         </span>
                         {segGit.aheadCount > 0 && (
-                          <span
-                            className="git-ahead-tag mono"
-                            title={`相对 ${step.gitRepo?.baseBranch || '主干'} 领先 ${segGit.aheadCount} 笔提交`}
+                          <button
+                            type="button"
+                            className="git-ahead-tag is-clickable mono"
+                            title={`在 Git 页签查看 ${segGit.branchName} 领先 ${segTargetBranch} 的 ${segGit.aheadCount} 笔提交`}
+                            onClick={() =>
+                              onJumpToGit?.({
+                                subTab: 'history',
+                                branchName: segGit.branchName || undefined,
+                                commitHash: segGit.headSha || undefined,
+                                sourceLabel: `分支 ${segGit.branchName}`,
+                              })
+                            }
                           >
                             +{segGit.aheadCount} 提交
-                          </span>
+                          </button>
+                        )}
+                        {segGit.isCurrent && workingDirtyCount > 0 && onJumpToGit && (
+                          <button
+                            type="button"
+                            className="git-dirty-jump-tag mono"
+                            title={`当前工作区有 ${workingDirtyCount} 个本地变更，点击在 Git 页签查看 Diff`}
+                            onClick={() =>
+                              onJumpToGit({
+                                subTab: 'changes',
+                                sourceLabel: `工作区变更 (${workingDirtyCount})`,
+                              })
+                            }
+                          >
+                            工作区 {workingDirtyCount} 改动 →
+                          </button>
                         )}
                       </>
                     )}
@@ -529,14 +624,36 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                       <>
                         <button
                           type="button"
-                          className="git-merge-pill mono"
-                          title={`merge-chain 合并提交 ${mergeCommit.shortSha}：${mergeCommit.subject}\n点击复制合并提交 SHA`}
-                          onClick={() =>
-                            onCopyCommitSha(mergeCommit.shortSha, `merge-chain ${seg.id}`)
-                          }
+                          className={`git-merge-pill mono ${
+                            segGit.mergedToMain === false ? 'is-step-merged' : ''
+                          }`}
+                          title={`在 Git 页签查看合入 ${segMergedIntoLabel} 的合并提交 ${mergeCommit.shortSha}：${mergeCommit.subject}`}
+                          onClick={() => {
+                            if (onJumpToGit) {
+                              onJumpToGit({
+                                subTab: 'history',
+                                commitHash: mergeCommit.sha || mergeCommit.shortSha,
+                                sourceLabel: `合入 ${seg.id}`,
+                              });
+                            } else {
+                              onCopyCommitSha(mergeCommit.shortSha, `合入 ${seg.id}`);
+                            }
+                          }}
                         >
                           <IconMerge size={11} />
-                          <span>merge-chain · {mergeCommit.shortSha.slice(0, 7)}</span>
+                          <span>
+                            已合入 {segMergedIntoLabel} · {mergeCommit.shortSha.slice(0, 7)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="git-copy-mini-btn"
+                          title={`复制合并提交 SHA：${mergeCommit.shortSha}`}
+                          onClick={() =>
+                            onCopyCommitSha(mergeCommit.shortSha, `合入 ${seg.id}`)
+                          }
+                        >
+                          <IconCopy size={10} />
                         </button>
                         {mergeCommit.commitCount > 0 && (
                           <span className="git-state-tag is-merged">
@@ -568,7 +685,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                         <button
                           type="button"
                           className="git-closeout-btn"
-                          title={`执行收官：在分支 ${segGit.branchName} 上将文档改为收官状态，并通过 /merge-chain 合入 ${step.gitRepo?.baseBranch || 'main'}`}
+                          title={`执行 /step-finish ${seg.id}：验收并将分支 ${segGit.branchName} 合并回 ${segTargetBranch}`}
                           onClick={() =>
                             onCloseoutSegment({
                               stepId: step.id,
@@ -576,6 +693,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                               segmentId: seg.id,
                               segmentTitle: seg.title,
                               branchName: segGit.branchName!,
+                              stepBranchName: step.git?.branchName || undefined,
+                              targetBranch: segTargetBranch,
                               baseBranch: step.gitRepo?.baseBranch || 'main',
                               commitSha: segGit.headSha,
                               readmePath: seg.readmePath,
@@ -588,27 +707,19 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                           <IconMerge size={11} />
                           <span>收官</span>
                         </button>
-                        {segGit.headSha && (
-                          <button
-                            type="button"
-                            className="git-copy-mini-btn"
-                            title={`仅复制 /merge-chain 命令（不自动发送）`}
-                            onClick={() =>
-                              onCopyMergeChain(
-                                buildMergeChainCommand({
-                                  branchName: segGit.branchName!,
-                                  commitSha: segGit.headSha,
-                                  baseBranch: step.gitRepo?.baseBranch || 'main',
-                                  segmentId: seg.id,
-                                  segmentTitle: seg.title,
-                                }),
-                                seg.id,
-                              )
-                            }
-                          >
-                            <IconCopy size={11} />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          className="git-copy-mini-btn"
+                          title={`复制 /step-finish ${seg.id} 命令`}
+                          onClick={() =>
+                            onCopyStepCommand(
+                              buildStepFinishCommand({ segmentId: seg.id }),
+                              `分段 ${seg.id} 收官命令`,
+                            )
+                          }
+                        >
+                          <IconCopy size={11} />
+                        </button>
                       </>
                     )}
                     {expandableCommits && (
@@ -629,8 +740,8 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                   <div className="seg-git-ref-note">
                     分支参考：<code>{segGit.branchName}</code>{' '}
                     {segGit.aheadCount > 0
-                      ? `尚有 ${segGit.aheadCount} 笔提交未 /merge-chain 回 ${step.gitRepo?.baseBranch || 'main'}`
-                      : `尚未 /merge-chain 回 ${step.gitRepo?.baseBranch || 'main'}`}
+                      ? `尚有 ${segGit.aheadCount} 笔提交未通过 /step-finish 合并回 ${segTargetBranch}`
+                      : `尚未通过 /step-finish 合并回 ${segTargetBranch}`}
                     （状态展示仍以 Markdown 文档为准）
                   </div>
                 )}
@@ -656,8 +767,19 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                             <button
                               type="button"
                               className="git-commit-sha mono"
-                              title={`点击复制提交 ${c.shortSha}（可用于 /merge-chain --commit ${c.shortSha}）`}
-                              onClick={() => onCopyCommitSha(c.shortSha, c.taskIds[0] || seg.id)}
+                              title={`在 Git 页签查看提交 ${c.shortSha} 的代码 Diff`}
+                              onClick={() => {
+                                if (onJumpToGit) {
+                                  onJumpToGit({
+                                    subTab: 'history',
+                                    commitHash: c.shortSha,
+                                    branchName: segGit.branchName || undefined,
+                                    sourceLabel: c.taskIds[0] || seg.id,
+                                  });
+                                } else {
+                                  onCopyCommitSha(c.shortSha, c.taskIds[0] || seg.id);
+                                }
+                              }}
                             >
                               <IconCommit size={10} />
                               {c.shortSha.slice(0, 7)}
@@ -722,7 +844,7 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                   className="chip-action chip-run"
                   disabled={isLaunching}
                   onClick={() => onLaunchSegmentSession(segTarget)}
-                  title={`为中步骤 ${seg.id} 新建专属会话并发送 /branch-execute branch=${expectedBranch}（每小步 ${seg.id}.K 对应一笔提交）`}
+                  title={`为中步骤 ${seg.id} 新建专属会话并发送 /step-work ${seg.id}（分支 ${expectedBranch}，每小步 ${seg.id}.K 直接提交）`}
                 >
                   <IconPlusChat size={11} /> {isLaunching ? '开启中…' : '新会话施工'}
                 </button>
@@ -821,12 +943,16 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                         ? trimmedDocLabel
                         : '待施工';
 
+                    const isTaskHighlighted = highlightedTaskId === t.id;
+                    const isTaskTarget = focusTaskId === t.id;
+
                     return (
                       <div
                         key={t.id}
+                        ref={isTaskTarget ? focusedTaskRef : undefined}
                         className={`task-row ${primaryCommit ? 'has-commit' : ''} ${
                           isCommitOpen ? 'is-commit-open' : ''
-                        }`}
+                        } ${isTaskHighlighted ? 'is-task-focused' : ''}`}
                       >
                         <div className="task-row-head">
                           <span className="task-id mono">{t.id}</span>
@@ -842,25 +968,44 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                           </div>
                           <div className="task-row-right">
                             {primaryCommit ? (
-                              <button
-                                type="button"
-                                className={`task-commit-chip is-committed mono ${
-                                  primaryCommit.merged ? 'is-merged' : 'is-branch'
-                                } ${isCommitOpen ? 'is-open' : ''}`}
-                                title={commitTooltip}
-                                onClick={() => toggleTaskCommit(taskKey)}
-                              >
-                                <IconCommit size={10} />
-                                <span>
-                                  {primaryCommit.shortSha.slice(0, 7)}
-                                  {extraCommits > 0 ? ` +${extraCommits}` : ''}
-                                </span>
-                                {isCommitOpen ? (
-                                  <IconChevronDown size={10} />
-                                ) : (
-                                  <IconChevronRight size={10} />
+                              <div className="task-commit-actions">
+                                <button
+                                  type="button"
+                                  className={`task-commit-chip is-committed mono ${
+                                    primaryCommit.merged ? 'is-merged' : 'is-branch'
+                                  } ${isCommitOpen ? 'is-open' : ''}`}
+                                  title={commitTooltip}
+                                  onClick={() => toggleTaskCommit(taskKey)}
+                                >
+                                  <IconCommit size={10} />
+                                  <span>
+                                    {primaryCommit.shortSha.slice(0, 7)}
+                                    {extraCommits > 0 ? ` +${extraCommits}` : ''}
+                                  </span>
+                                  {isCommitOpen ? (
+                                    <IconChevronDown size={10} />
+                                  ) : (
+                                    <IconChevronRight size={10} />
+                                  )}
+                                </button>
+                                {onJumpToGit && (
+                                  <button
+                                    type="button"
+                                    className="task-git-jump-btn"
+                                    title={`在 Git 页签查看 ${t.id} 提交 ${primaryCommit.shortSha.slice(0, 7)} 的 Diff`}
+                                    onClick={() =>
+                                      onJumpToGit({
+                                        subTab: 'history',
+                                        commitHash: primaryCommit.sha || primaryCommit.shortSha,
+                                        branchName: primaryCommit.onBranch || undefined,
+                                        sourceLabel: `小步 ${t.id}`,
+                                      })
+                                    }
+                                  >
+                                    <IconBranch size={10} />
+                                  </button>
                                 )}
-                              </button>
+                              </div>
                             ) : (
                               showUncommittedChip && (
                                 <span
@@ -893,9 +1038,25 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                             {commits.map((c) => (
                               <div key={c.sha || c.shortSha} className="commit-msg-card">
                                 <div className="commit-msg-head">
-                                  <span className="commit-msg-sha mono">
+                                  <button
+                                    type="button"
+                                    className="commit-msg-sha is-clickable mono"
+                                    title={`在 Git 页签查看提交 ${c.shortSha} 的改动与 Diff`}
+                                    onClick={() => {
+                                      if (onJumpToGit) {
+                                        onJumpToGit({
+                                          subTab: 'history',
+                                          commitHash: c.sha || c.shortSha,
+                                          branchName: c.onBranch || undefined,
+                                          sourceLabel: `小步 ${t.id}`,
+                                        });
+                                      } else {
+                                        onCopyCommitSha(c.shortSha, t.id);
+                                      }
+                                    }}
+                                  >
                                     {c.shortSha.slice(0, 7)}
-                                  </span>
+                                  </button>
                                   <span className="commit-msg-subject" title={c.subject}>
                                     {c.subject}
                                   </span>
@@ -904,10 +1065,27 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
                                       {formatRelativeTime(c.timestamp)}
                                     </span>
                                   )}
+                                  {onJumpToGit && (
+                                    <button
+                                      type="button"
+                                      className="commit-msg-git-btn"
+                                      title={`跳转到 Git 页签查看此提交 Diff`}
+                                      onClick={() =>
+                                        onJumpToGit({
+                                          subTab: 'history',
+                                          commitHash: c.sha || c.shortSha,
+                                          branchName: c.onBranch || undefined,
+                                          sourceLabel: `小步 ${t.id}`,
+                                        })
+                                      }
+                                    >
+                                      看 Diff →
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     className="git-copy-mini-btn"
-                                    title={`复制提交 ${c.shortSha}（可用于 /merge-chain --commit ${c.shortSha}）`}
+                                    title={`复制提交 ${c.shortSha}`}
                                     onClick={() => onCopyCommitSha(c.shortSha, t.id)}
                                   >
                                     <IconCopy size={10} />
@@ -1062,6 +1240,348 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
       <div className="view-scroll detail-scroll">
         {subTab === 'overview' && (
           <>
+            {/* Major Step Git Branch & Two-Tier Closeout Bar (optional auxiliary reference; hidden if no Git trace) */}
+            {step.gitRepo?.isGitRepo &&
+              step.git &&
+              (step.git.branchName || step.git.mergeCommit) && (() => {
+                const stepGit = step.git!;
+                const baseBranch = step.gitRepo?.baseBranch || 'main';
+                const stepMergeCommit = stepGit.mergeCommit || null;
+                const allSegmentsReady =
+                  step.counts.total > 0 &&
+                  pendingCount === 0 &&
+                  stepGit.activeSegmentBranches.length === 0;
+                const stepExpandable =
+                  stepGit.branchCommits.length > 0
+                    ? {
+                        label: `分支记录 (${stepGit.branchCommits.length})`,
+                        items: stepGit.branchCommits.map((c) => ({
+                          key: c.sha,
+                          shortSha: c.shortSha,
+                          subject: c.subject,
+                          body: c.body || '',
+                          segmentId: c.segmentId || null,
+                          taskIds: c.taskIds,
+                        })),
+                      }
+                    : stepMergeCommit && stepMergeCommit.commits.length > 0
+                      ? {
+                          label: `合入分段 (${stepMergeCommit.commits.length})`,
+                          items: stepMergeCommit.commits.map((c, idx) => ({
+                            key: `${c.shortSha}-${idx}`,
+                            shortSha: c.shortSha,
+                            subject: c.subject,
+                            body: c.body || '',
+                            segmentId: c.segmentId || null,
+                            taskIds: c.taskIds,
+                          })),
+                        }
+                      : null;
+
+                return (
+                  <section
+                    className={`seg-git-bar step-git-bar ${
+                      stepGit.isCurrent
+                        ? 'is-current-branch'
+                        : stepGit.awaitingMerge
+                          ? 'is-awaiting-merge'
+                          : stepMergeCommit
+                            ? 'is-merged-chain'
+                            : ''
+                    }`}
+                  >
+                    <div className="seg-git-row">
+                      <div className="seg-git-left">
+                        <span className="step-git-label">大步骤分支</span>
+                        {stepGit.branchName && (
+                          <>
+                            <button
+                              type="button"
+                              className={`git-branch-pill is-clickable mono ${
+                                stepGit.isCurrent
+                                  ? 'is-current'
+                                  : stepGit.merged
+                                    ? 'is-merged'
+                                    : 'is-active'
+                              }`}
+                              title={`在 Git 页签查看大步骤分支 ${stepGit.branchName}`}
+                              onClick={() =>
+                                onJumpToGit?.({
+                                  subTab: 'history',
+                                  branchName: stepGit.branchName || undefined,
+                                  commitHash: stepGit.headSha || undefined,
+                                  sourceLabel: `大步骤分支 ${stepGit.branchName}`,
+                                })
+                              }
+                            >
+                              <IconBranch size={11} />
+                              {stepGit.branchName}
+                            </button>
+                            <span
+                              className={`git-state-tag ${
+                                stepGit.isCurrent
+                                  ? 'is-current'
+                                  : stepGit.merged
+                                    ? 'is-merged'
+                                    : 'is-active'
+                              }`}
+                            >
+                              {stepGit.awaitingMerge
+                                ? stepGit.isCurrent
+                                  ? `当前分支 · 未合入 ${baseBranch}`
+                                  : `未合入 ${baseBranch}`
+                                : stepGit.isCurrent
+                                  ? '当前分支'
+                                  : stepGit.merged
+                                    ? `已合入 ${baseBranch}`
+                                    : '已分叉'}
+                            </span>
+                            {stepGit.aheadCount > 0 && (
+                              <button
+                                type="button"
+                                className="git-ahead-tag is-clickable mono"
+                                title={`在 Git 页签查看 ${stepGit.branchName} 领先 ${baseBranch} 的 ${stepGit.aheadCount} 笔提交`}
+                                onClick={() =>
+                                  onJumpToGit?.({
+                                    subTab: 'history',
+                                    branchName: stepGit.branchName || undefined,
+                                    commitHash: stepGit.headSha || undefined,
+                                    sourceLabel: `大步骤分支 ${stepGit.branchName}`,
+                                  })
+                                }
+                              >
+                                +{stepGit.aheadCount} 提交
+                              </button>
+                            )}
+                            {stepGit.isCurrent && workingDirtyCount > 0 && onJumpToGit && (
+                              <button
+                                type="button"
+                                className="git-dirty-jump-tag mono"
+                                title={`当前工作区有 ${workingDirtyCount} 个本地变更`}
+                                onClick={() =>
+                                  onJumpToGit({
+                                    subTab: 'changes',
+                                    sourceLabel: `工作区变更 (${workingDirtyCount})`,
+                                  })
+                                }
+                              >
+                                工作区 {workingDirtyCount} 改动 →
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {stepMergeCommit && (
+                          <>
+                            <button
+                              type="button"
+                              className="git-merge-pill mono"
+                              title={`在 Git 页签查看步骤 ${step.id} 合入 ${baseBranch} 的合并提交 ${stepMergeCommit.shortSha}：${stepMergeCommit.subject}`}
+                              onClick={() => {
+                                if (onJumpToGit) {
+                                  onJumpToGit({
+                                    subTab: 'history',
+                                    commitHash: stepMergeCommit.sha || stepMergeCommit.shortSha,
+                                    sourceLabel: `步骤 ${step.id} 合入`,
+                                  });
+                                } else {
+                                  onCopyCommitSha(stepMergeCommit.shortSha, `步骤 ${step.id}`);
+                                }
+                              }}
+                            >
+                              <IconMerge size={11} />
+                              <span>
+                                已合入 {baseBranch} · {stepMergeCommit.shortSha.slice(0, 7)}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="git-copy-mini-btn"
+                              title={`复制合并提交 SHA：${stepMergeCommit.shortSha}`}
+                              onClick={() =>
+                                onCopyCommitSha(stepMergeCommit.shortSha, `步骤 ${step.id}`)
+                              }
+                            >
+                              <IconCopy size={10} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="seg-git-right">
+                        {step.counts.total > 0 && stepGit.branchName && !stepGit.merged && (
+                          <span
+                            className={`git-progress-pill mono ${
+                              stepGit.mergedSegmentCount >= step.counts.total
+                                ? 'is-complete'
+                                : stepGit.mergedSegmentCount > 0
+                                  ? 'is-partial'
+                                  : ''
+                            }`}
+                            title={`已有 ${stepGit.mergedSegmentCount}/${step.counts.total} 个中步骤合入 ${stepGit.branchName}`}
+                          >
+                            已合入段 {stepGit.mergedSegmentCount}/{step.counts.total}
+                          </span>
+                        )}
+                        {stepGit.awaitingMerge && stepGit.branchName && (
+                          <>
+                            <button
+                              type="button"
+                              className={`git-closeout-btn ${allSegmentsReady ? '' : 'is-warn'}`}
+                              title={
+                                allSegmentsReady
+                                  ? `执行 /step-finish ${step.id}：整步验收并将 ${stepGit.branchName} 合并回 ${baseBranch}`
+                                  : `执行 /step-finish ${step.id}（注意：仍有 ${pendingCount} 段未完成${
+                                      stepGit.activeSegmentBranches.length > 0
+                                        ? `，未合入子分支：${stepGit.activeSegmentBranches.join('、')}`
+                                        : ''
+                                    }）`
+                              }
+                              onClick={() =>
+                                onCloseoutStep({
+                                  stepId: step.id,
+                                  stepTitle: step.title,
+                                  branchName: stepGit.branchName!,
+                                  baseBranch,
+                                  commitSha: stepGit.headSha,
+                                  stepReadmePath: step.readmePath,
+                                  roadmapDoc,
+                                  mergedSegmentCount: stepGit.mergedSegmentCount,
+                                  totalSegmentCount: step.counts.total,
+                                  activeSegmentBranches: stepGit.activeSegmentBranches,
+                                })
+                              }
+                            >
+                              <IconMerge size={11} />
+                              <span>步骤收官</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="git-copy-mini-btn"
+                              title={`复制 /step-finish ${step.id} 命令`}
+                              onClick={() =>
+                                onCopyStepCommand(
+                                  buildStepFinishCommand({ stepId: step.id }),
+                                  `步骤 ${step.id} 收官命令`,
+                                )
+                              }
+                            >
+                              <IconCopy size={11} />
+                            </button>
+                          </>
+                        )}
+                        {stepExpandable && (
+                          <button
+                            type="button"
+                            className={`git-commits-toggle ${expandedStepCommits ? 'is-open' : ''}`}
+                            onClick={() => setExpandedStepCommits((v) => !v)}
+                          >
+                            {expandedStepCommits ? '收起记录' : stepExpandable.label}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {stepGit.awaitingMerge && step.status === 'completed' && stepGit.branchName && (
+                      <div className="seg-git-ref-note">
+                        分支参考：<code>{stepGit.branchName}</code> 尚有 {stepGit.aheadCount}{' '}
+                        笔提交未通过 <code>/step-finish {step.id}</code> 合并回{' '}
+                        <code>{baseBranch}</code>（状态展示仍以 Markdown 文档为准）
+                      </div>
+                    )}
+
+                    {stepMergeCommit && (
+                      <div className="seg-merge-subject" title={stepMergeCommit.subject}>
+                        {stepMergeCommit.subject}
+                      </div>
+                    )}
+
+                    {expandedStepCommits && stepExpandable && (
+                      <div className="seg-git-commits">
+                        {stepExpandable.items.map((c) => {
+                          const cKey = `step-${step.id}:${c.key}`;
+                          const isExpanded = Boolean(expandedBranchCommitKeys[cKey]);
+                          const hasBody = Boolean(c.body && c.body.trim());
+                          return (
+                            <div
+                              key={c.key}
+                              className={`git-commit-item ${isExpanded ? 'is-expanded' : ''}`}
+                            >
+                              <div className="git-commit-row">
+                                <button
+                                  type="button"
+                                  className="git-commit-sha mono"
+                                  title={`在 Git 页签查看提交 ${c.shortSha} 的代码 Diff`}
+                                  onClick={() => {
+                                    if (onJumpToGit) {
+                                      onJumpToGit({
+                                        subTab: 'history',
+                                        commitHash: c.shortSha,
+                                        branchName: stepGit.branchName || undefined,
+                                        sourceLabel: c.segmentId
+                                          ? `分段 ${c.segmentId}`
+                                          : `步骤 ${step.id}`,
+                                      });
+                                    } else {
+                                      onCopyCommitSha(c.shortSha, `步骤 ${step.id}`);
+                                    }
+                                  }}
+                                >
+                                  <IconCommit size={10} />
+                                  {c.shortSha.slice(0, 7)}
+                                </button>
+                                {c.segmentId && (
+                                  <button
+                                    type="button"
+                                    className="git-commit-seg-btn mono"
+                                    title={`展开定位到中步骤 ${c.segmentId}`}
+                                    onClick={() => {
+                                      setSegFilter('all');
+                                      setExpandedSegId(c.segmentId);
+                                    }}
+                                  >
+                                    {c.segmentId}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={`git-commit-subj-btn ${hasBody ? 'has-body' : ''}`}
+                                  title={
+                                    hasBody ? `${c.subject}\n点击展开/收起提交正文` : c.subject
+                                  }
+                                  onClick={() => {
+                                    if (hasBody) toggleBranchCommit(cKey);
+                                  }}
+                                >
+                                  <span className="git-commit-subj">{c.subject}</span>
+                                  {hasBody && (
+                                    <span className="git-commit-caret">
+                                      {isExpanded ? (
+                                        <IconChevronDown size={11} />
+                                      ) : (
+                                        <IconChevronRight size={11} />
+                                      )}
+                                    </span>
+                                  )}
+                                </button>
+                              </div>
+                              {isExpanded && hasBody && (
+                                <div
+                                  className="git-commit-body md-body md-compact"
+                                  dangerouslySetInnerHTML={{
+                                    __html: renderMarkdownSafe(c.body).html,
+                                  }}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                );
+              })()}
+
             {/* Plan vs Result Switcher Card */}
             {(planHtml || resultHtml) && (
               <section className="prose-switch-card">
@@ -1100,7 +1620,37 @@ export const StepDetailView: React.FC<StepDetailViewProps> = ({
             {/* Segments section */}
             <section className="detail-section">
               <div className="section-head-row">
-                <h3 className="section-heading">施工分段</h3>
+                <div className="section-head-left">
+                  <h3 className="section-heading">施工分段</h3>
+                  {step.status !== 'completed' && pendingCount > 0 && (
+                    <button
+                      type="button"
+                      className="step-start-btn"
+                      title={`发送 /step-work ${step.id}：从 main 分叉出 ${step.git?.branchName || buildDefaultStepBranch(step.id)} 并按顺序推进未完成分段`}
+                      onClick={() =>
+                        onStartStep({
+                          stepId: step.id,
+                          stepTitle: step.title,
+                          stepBranchName:
+                            step.git?.branchName || buildDefaultStepBranch(step.id),
+                          readmePath: step.readmePath,
+                          summary: step.summary,
+                          pendingSegments: step.segments
+                            .filter(
+                              (s) =>
+                                s.status === 'in_progress' ||
+                                s.status === 'planned' ||
+                                s.status === 'partial',
+                            )
+                            .map((s) => ({ id: s.id, title: s.title })),
+                        })
+                      }
+                    >
+                      <IconPlay size={10} />
+                      <span>启动整步</span>
+                    </button>
+                  )}
+                </div>
                 <div className="mini-filter-row">
                   <button
                     type="button"
